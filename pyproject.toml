@@ -43,12 +43,12 @@ nyanpasu = "nyanpasu.__main__:app"
 [dependency-groups]
 dev = [
   "gh-slate>=0.1.2",
-  "httpx>=0.28.1",
+  "httpx>=0.29.0",
   "jsonschema>=4.26.0",
   "nyanpasu-github",
   "nyanpasu-github-pr-maker",
   "nyanpasu-github-reviewer",
-  "ty>=0.0.108",
+  "ty>=0.0.115",
   "ruff>=0.17.6",
   "pytest>=9.2.0",
   "pytest-rerunfailures>=16.7",
