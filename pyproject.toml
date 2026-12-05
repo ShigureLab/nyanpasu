@@ -48,7 +48,7 @@ dev = [
   "nyanpasu-github",
   "nyanpasu-github-pr-maker",
   "nyanpasu-github-reviewer",
-  "ty>=1.1.0",
+  "ty>=1.2.0",
   "ruff>=0.17.6",
   "pytest>=9.2.0",
   "pytest-rerunfailures>=16.7",
