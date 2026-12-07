@@ -3,6 +3,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from nyanpasu_github.instructions import PUBLIC_WRITING
+
 if TYPE_CHECKING:
     from nyanpasu_github.pulls import PullRequestView
 
@@ -14,6 +16,7 @@ def build_pr_maker_instructions(
 ) -> str:
     parts = [
         (Path(__file__).with_name("instructions") / "pr-maker.md").read_text(encoding="utf-8").strip(),
+        PUBLIC_WRITING,
         f"Publication mode: {'dry run' if dry_run else 'implementation and PR publication enabled'}.",
     ]
     if auth_instructions:
