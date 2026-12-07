@@ -92,6 +92,18 @@ def verify_inline_invitation(
         raise ValueError("submit the pending inline comment before requesting review")
 
 
+def recent_review_requests(config: GitHubReviewerConfig, pr: PullRequestRef, login: str) -> list[dict]:
+    """Sample direct requests across PRs, including requests the reviewer already answered."""
+    events = gh_json(["api", f"repos/{pr.repo}/issues/events?per_page=100"], env=config.gh_env)
+    return [
+        {"pr": event["issue"]["number"], "requested_at": event["created_at"]}
+        for event in events
+        if event["event"] == "review_requested"
+        and (event.get("requested_reviewer") or {}).get("login", "").casefold() == login.casefold()
+        and event["issue"]["number"] != pr.number
+    ]
+
+
 def invitation_status(config: GitHubReviewerConfig, pr: PullRequestRef, login: str, request: ReviewInvitation) -> str:
     api = f"repos/{pr.repo}"
     pull = f"{api}/pulls/{pr.number}"

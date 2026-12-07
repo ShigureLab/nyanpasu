@@ -82,6 +82,20 @@ def invitation(tmp_path, monkeypatch):
             return comment
         if args[-1] == "repos/org/repo/pulls/2/reviews/61":
             return review
+        if args[-1] == "repos/org/repo/issues/events?per_page=100":
+            requested = {
+                "event": "review_requested",
+                "requested_reviewer": {"login": "ada"},
+                "created_at": "2026-12-06T10:00:00Z",
+                "issue": {"number": 17},
+            }
+            return [
+                {"event": "closed"},
+                dict(requested, issue={"number": pr["number"]}),
+                dict(requested, requested_reviewer={"login": "other"}),
+                dict(requested, requested_reviewer=None, requested_team={"slug": "compiler"}),
+                requested,
+            ]
         if "--paginate" in args:
             return [[], timeline]
         assert args[-1] == "repos/org/repo/pulls/2"
@@ -100,6 +114,7 @@ def test_invitation_uses_published_inline_question_and_deduplicates(invitation, 
     call, _, _, _, _, comment, _, writes = invitation
     result = call(inline_url=None)
     assert result["status"] == "preview" and not writes
+    assert result["recent_review_requests"] == [{"pr": 17, "requested_at": "2026-12-06T10:00:00Z"}]
     assert result["inline_body"] == (
         "`Ada` When is the constraint bound?\n\n"
         "<details><summary>相关贡献</summary>\n\n"

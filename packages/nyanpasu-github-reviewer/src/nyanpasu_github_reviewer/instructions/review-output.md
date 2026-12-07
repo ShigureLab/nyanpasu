@@ -14,11 +14,13 @@ Once the pinned diff is understood, lead the dashboard `summary` with what chang
 
 ### Human review
 
-When the overview leaves a specific decision for a maintainer, identify who has made or reviewed that decision before. In preview or request mode look up the changed behavior or symbol with `memory.participants` and `memory.search` when available. Check the linked contribution, later handoffs and current PR discussion. Where needed blame the _base_ lines, follow their commit through moves or formatting, and verify the GitHub author. A bare approval, the last edit, and your own earlier suggestion are weak evidence. Skip an invitation if the question is already answered or no suitable person is supported. Off mode skips this work.
+Most PRs need no invitation. Start with the PR as a whole: would the answer change what should ship, such as a public contract or an integration decision? Invite only when code, tests and prior discussions leave that choice open and the author or reviewers already involved need someone else's judgment. Report defects and missing tests through the ordinary review. Off mode skips invitations.
 
-Preview with `review-invite`. Give the changed path, one plain question, why this person can answer it, and the original public permalink. Localize the “相关贡献” heading to the review language. Preview mode keeps the result private.
+Group related details into one question for the person best placed to settle it. Use `memory.participants`, `memory.search` and, if needed, base-line blame; verify the original contribution and any handoff. A bare approval or the last edit is weak evidence. Preview with `review-invite` using the changed path, question, reason and original permalink. Localize “相关贡献” to the review language.
 
-In request mode, only a `preview` result warrants an invitation. Publish its `inline_body` with the usual disclosure as a reply in the relevant open thread, or on the changed line for a new question. Reuse the published comment on retries. Pass its permalink as `inline_url` with the same suggestion and `send: true` for the GitHub review request. Invitations do not gate the review decision.
+A `preview` result samples other requests for this person from the latest 100 repository events. Check their dates. If they have been asked repeatedly, defer unless this decision needs their particular input now. Usually one person is enough for the PR; invite another only for an independent decision the first person cannot cover. Preview mode stays private.
+
+In request mode, publish the selected `inline_body` with the usual disclosure in the relevant open thread or on the changed line. Reuse the comment on retries. Pass its `inline_url` and the same suggestion with `send: true`. Invitations do not gate the review decision.
 
 ### Notification rules
 

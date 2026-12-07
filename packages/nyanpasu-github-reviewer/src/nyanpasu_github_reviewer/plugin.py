@@ -33,7 +33,12 @@ from nyanpasu_github_reviewer.codenip import (
     prepare_codenip,
 )
 from nyanpasu_github_reviewer.events import event_dedupe_key, parse_github_event
-from nyanpasu_github_reviewer.human_review import ReviewInvitation, evidence_actor, invitation_status
+from nyanpasu_github_reviewer.human_review import (
+    ReviewInvitation,
+    evidence_actor,
+    invitation_status,
+    recent_review_requests,
+)
 from nyanpasu_github_reviewer.memory_evidence import fetch_review_feedback, review_participation
 from nyanpasu_github_reviewer.models import (
     GitHubReviewerConfig,
@@ -578,11 +583,11 @@ class GitHubReviewerPlugin:
             raise ValueError("the PR has opted out of review")
         login = evidence_actor(pr.repo, suggestion, self.config)
         status = invitation_status(self.config, pr, login, request)
-        return {
-            "status": status,
-            "suggestion": suggestion.model_dump(),
-            **({"inline_body": suggestion.inline_body()} if status == "preview" else {}),
-        }
+        result = {"status": status, "suggestion": suggestion.model_dump()}
+        if status == "preview":
+            result["inline_body"] = suggestion.inline_body()
+            result["recent_review_requests"] = recent_review_requests(self.config, pr, login)
+        return result
 
     async def codenip_dispatch_control(self, task: AgentTask, request: CodenipDispatchInput) -> dict:
         assert self.runtime is not None
