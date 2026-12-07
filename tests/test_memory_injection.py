@@ -3,8 +3,8 @@ from __future__ import annotations
 import json
 
 import pytest
+from nyanpasu_memory.context import MEMORY_CONTEXT_MAX_BYTES
 
-from nyanpasu.memory_context import MEMORY_CONTEXT_MAX_BYTES
 from nyanpasu.models import TaskStatus
 from tests.test_agent import FakeCodex
 from tests.test_hybrid_memory import PUBLIC, config_for, make_agent, task

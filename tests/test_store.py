@@ -6,9 +6,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from nyanpasu_memory.store import MemoryAccess
 
 from nyanpasu.config import NyanpasuConfig
-from nyanpasu.memory import MemoryAccess
 from nyanpasu.models import AgentContext, AgentTask, TaskAction, TaskRunResult, TaskStatus, WorkspaceRef
 from nyanpasu.store import StateStore
 from nyanpasu.targets import ExecutionOverride

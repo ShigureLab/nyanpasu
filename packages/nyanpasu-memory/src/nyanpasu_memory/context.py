@@ -3,14 +3,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from nyanpasu.memory import summary_block
-from nyanpasu.memory_search import bm25_scores, topic_terms
+from nyanpasu_memory.search import bm25_scores, topic_terms
+from nyanpasu_memory.store import summary_block
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from nyanpasu.memory import MemorySummary
     from nyanpasu.models import AgentTask
+    from nyanpasu_memory.store import MemorySummary
 
 MEMORY_CONTEXT_MAX_BYTES = 8_192
 _PREFIX = """

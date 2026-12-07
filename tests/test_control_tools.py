@@ -4,11 +4,11 @@ import asyncio
 
 import pytest
 from jsonschema import ValidationError as SchemaError, validate
+from nyanpasu_memory.store import MemoryAccess
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from nyanpasu.agent import AgentService
 from nyanpasu.control_tools import ToolSpec
-from nyanpasu.memory import MemoryAccess
 from nyanpasu.models import AgentTask, SubtaskRequest
 from nyanpasu.task_control import call_control
 from nyanpasu.web import WebPluginRuntime

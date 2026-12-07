@@ -7,9 +7,9 @@ import tomllib
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
+from nyanpasu_memory.store import SOURCE_BODY_MAX_CHARS
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
-from nyanpasu.memory import SOURCE_BODY_MAX_CHARS
 from nyanpasu.targets import ExecutionOverride, ExecutionTarget
 
 DEFAULT_HOME = Path("~/.nyanpasu")

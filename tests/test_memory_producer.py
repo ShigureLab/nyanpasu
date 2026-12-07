@@ -6,9 +6,9 @@ import json
 import time
 from types import SimpleNamespace
 
+import nyanpasu_memory.runtime as memory_runtime
 import pytest
 
-import nyanpasu.agent as agent_module
 from nyanpasu.models import TaskStatus
 from tests.session_source import MemorySessionSource, tool, turn
 from tests.test_hybrid_memory import ALICE, config_for, make_agent
@@ -29,7 +29,7 @@ async def wait_for_admission(agent, task_id):
 def producer_clock(monkeypatch):
     clock = [time.time()]
     monkeypatch.setattr(
-        agent_module,
+        memory_runtime,
         "time",
         SimpleNamespace(time=lambda: clock[0], monotonic=time.monotonic, time_ns=time.time_ns),
     )
@@ -210,7 +210,7 @@ async def test_same_context_can_continue_while_background_sweep_is_blocked(tmp_p
         await release.wait()
         return []
 
-    monkeypatch.setattr(agent, "sweep_memory", blocked_sweep)
+    monkeypatch.setattr(agent.memory_plugin, "sweep_memory", blocked_sweep)
     try:
         async with asyncio.timeout(5):
             await agent.startup()

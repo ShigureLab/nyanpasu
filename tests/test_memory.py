@@ -7,9 +7,7 @@ from dataclasses import replace
 from threading import Barrier
 
 import pytest
-from pydantic import BaseModel, Field
-
-from nyanpasu.memory import (
+from nyanpasu_memory.store import (
     SOURCE_BODY_MAX_CHARS,
     SUMMARY_MAX_BYTES,
     MemoryAccess,
@@ -21,6 +19,7 @@ from nyanpasu.memory import (
     summary_block,
     validate_summary_block,
 )
+from pydantic import BaseModel, Field
 
 PUBLIC = MemoryAccess(("public",), "public")
 ALICE = MemoryAccess(("public", "private:alice"), "private:alice")

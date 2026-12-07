@@ -8,9 +8,7 @@ from dataclasses import asdict
 
 import pytest
 from jsonschema import Draft202012Validator
-
-from nyanpasu.memory import SUMMARY_MAX_BYTES, MemoryAccess, MemoryDenied, MemoryNotFound, MemoryService, summary_block
-from nyanpasu.memory_consolidation import (
+from nyanpasu_memory.consolidation import (
     BLOCK_LIMIT,
     EVIDENCE_BUDGET,
     EXTRACTION_WINDOW_BYTES,
@@ -18,7 +16,16 @@ from nyanpasu.memory_consolidation import (
     extraction_windows,
     input_digest,
 )
-from nyanpasu.memory_context import MEMORY_CONTEXT_MAX_BYTES, build_memory_context
+from nyanpasu_memory.context import MEMORY_CONTEXT_MAX_BYTES, build_memory_context
+from nyanpasu_memory.store import (
+    SUMMARY_MAX_BYTES,
+    MemoryAccess,
+    MemoryDenied,
+    MemoryNotFound,
+    MemoryService,
+    summary_block,
+)
+
 from nyanpasu.models import TaskRunResult, TaskStatus
 from nyanpasu.task_control import call_control
 from tests.session_source import MemorySessionSource, tool, turn
@@ -472,7 +479,7 @@ async def test_resume_reconstructs_provenance_missing_from_prior_checkpoint(tmp_
         )
     )
     try:
-        chunks = await agent._source_chunks(request)
+        chunks = await agent.memory_plugin._source_chunks(request)
         assert len(chunks) > 5
         checkpoint = agent.memory.checkpoint_source(
             ALICE,
@@ -748,7 +755,7 @@ async def test_background_kinds_cannot_be_requested_and_have_no_control(tmp_path
         for kind in MEMORY_TASK_KINDS:
             with pytest.raises(MemoryDenied, match="reserved"):
                 await agent.run_now(task(f"forged-{kind}", kind=kind))
-            background = agent._memory_task("source", "public", task_id=kind, kind=kind)
+            background = agent.memory_plugin._memory_task("source", "public", task_id=kind, kind=kind)
             agent.store.record_task(background)
             agent.store.mark_task_running(background.task_id, None)
             with pytest.raises(MemoryDenied, match="no task control"):
@@ -823,7 +830,7 @@ async def test_extraction_reads_only_bound_turns_across_backend_handoffs(tmp_pat
     ]:
         agent.store.bind_task_execution(request.task_id, session, identity, backend)
     try:
-        chunks = await agent._source_chunks(request)
+        chunks = await agent.memory_plugin._source_chunks(request)
         material = json.dumps(chunks)
         assert all(
             value not in material

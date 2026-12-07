@@ -5,6 +5,7 @@ import sqlite3
 from typing import TYPE_CHECKING
 
 import pytest
+from nyanpasu_memory.store import MemoryAccess, MemoryDenied
 from pydantic import SecretStr, ValidationError
 
 from nyanpasu.agent import AgentService
@@ -19,7 +20,6 @@ from nyanpasu.config import (
     TaskPolicy,
     TasksConfig,
 )
-from nyanpasu.memory import MemoryAccess, MemoryDenied
 from nyanpasu.models import AgentTask, SubtaskRequest, TaskAction, TaskRunResult, TaskStatus
 from nyanpasu.store import StateStore
 from nyanpasu.targets import ExecutionOverride
@@ -99,10 +99,12 @@ async def test_extraction_completion_and_summary_admission_commit_or_rollback_to
     agent.memory.checkpoint_source(
         PUBLIC, source.task_id, input_digest="source-input", cursor=1, complete=True, title="Lesson", body="Useful fact"
     )
-    root = agent._memory_task(source.task_id, "public", task_id="memory:extraction", kind="memory_extraction")
+    root = agent.memory_plugin._memory_task(
+        source.task_id, "public", task_id="memory:extraction", kind="memory_extraction"
+    )
     store.record_task(root)
     store.mark_task_running(root.task_id, None)
-    followup = agent._memory_followup(root)
+    followup = agent.memory_plugin.followup(root)
     assert followup is not None
     result = TaskRunResult(
         task_id=root.task_id, status=TaskStatus.COMPLETED, thread_id="source", turn_id="turn", final_message="done"

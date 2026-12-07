@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from nyanpasu.memory_search import bm25_scores, tokenize
+from nyanpasu_memory.search import bm25_scores, tokenize
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence

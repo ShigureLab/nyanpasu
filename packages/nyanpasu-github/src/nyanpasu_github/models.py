@@ -4,11 +4,11 @@ import os
 from pathlib import Path
 from typing import Any
 
+from nyanpasu_memory.store import MemoryAccess
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from nyanpasu.config import EnvCommand
 from nyanpasu.environment import resolve_env_value
-from nyanpasu.memory import MemoryAccess
 
 
 class GitHubModel(BaseModel):

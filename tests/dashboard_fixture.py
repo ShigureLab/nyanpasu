@@ -8,13 +8,13 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter
+from nyanpasu_memory.context import build_memory_context
+from nyanpasu_memory.store import MemoryAccess, MemoryService
 from pydantic import SecretStr
 
 from nyanpasu.agent import AgentService
 from nyanpasu.config import NyanpasuConfig, ServerConfig
 from nyanpasu.diagnostics import diagnostic
-from nyanpasu.memory import MemoryAccess, MemoryService
-from nyanpasu.memory_context import build_memory_context
 from nyanpasu.models import AgentTask, SubtaskRequest, TaskAction, TaskRunResult, TaskStatus
 from nyanpasu.store import StateStore
 from nyanpasu.targets import ExecutionOverride

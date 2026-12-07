@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import functools
 import hashlib
 import json
 import secrets
@@ -14,18 +13,18 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 import anyio.to_thread as to_thread
+from nyanpasu_memory.consolidation import MEMORY_TASK_KINDS
+from nyanpasu_memory.store import MemoryConflict, MemoryDenied, MemoryNotFound
 from pydantic import BaseModel, ConfigDict, Field
 
-from nyanpasu.control_tools import EmptyInput, ToolSpec
-from nyanpasu.memory import MemoryConflict, MemoryDenied, MemoryNotFound
-from nyanpasu.memory_consolidation import MEMORY_TASK_KINDS
-from nyanpasu.memory_context import MemoryContext, build_memory_context
-from nyanpasu.memory_search import search_excerpt
+from nyanpasu.control_tools import ToolSpec
 from nyanpasu.models import AgentTask, SubtaskFollowup, SubtaskRequest
 from nyanpasu.safe_files import open_regular_file
 from nyanpasu.task_control_client import call_control as call_control, command as client_command, main as client_main
 
 if TYPE_CHECKING:
+    from nyanpasu_memory.context import MemoryContext
+
     from nyanpasu.agent import AgentService
 
 
@@ -63,21 +62,6 @@ class InspectRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     task_id: str | None = Field(default=None, description="Owned descendant to read in detail. Omit to list statuses.")
     input_keys: list[str] = Field(default_factory=list, description="Read only these assignment inputs for task_id.")
-
-
-class MemorySearch(BaseModel):
-    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
-    query: str = Field(max_length=8192, description="Specific terms for the problem or reusable procedure.")
-    topics: list[str] = Field(default_factory=list, description="Optional topic filters; never grant access.")
-    limit: int | None = Field(
-        default=None, gt=0, description="Defaults to and is capped by the configured search maximum."
-    )
-
-
-class MemoryRead(BaseModel):
-    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
-    source_id: str = Field(description="ID returned by memory.search or a memory: reference.")
-    include_trace: bool = Field(default=False, description="Include internal native trace references for auditing.")
 
 
 @dataclass(frozen=True)
@@ -153,30 +137,7 @@ class TaskControl:
                 self._complete,
                 lambda task: task.spawned_by_task_id is not None,
             ),
-            ToolSpec(
-                "memory.search",
-                "Search only authorized memory with BM25 keyword ranking. Use specific terms, then memory.read "
-                "for full evidence and cited sources. Memory tools are read-only; the service maintains summaries.",
-                MemorySearch,
-                self._memory_search,
-                self._memory_available,
-            ),
-            ToolSpec(
-                "memory.read",
-                "Read a full authorized memory account and original links; internal trace IDs are opt-in. "
-                "Historical evidence may be outdated; "
-                "check applicability and cited sources before using it.",
-                MemoryRead,
-                self._memory_read,
-                self._memory_available,
-            ),
-            ToolSpec(
-                "memory.describe",
-                "Describe this task's authorized memory domains, topics and counts.",
-                EmptyInput,
-                self._memory_describe,
-                self._memory_available,
-            ),
+            *self.agent.memory_plugin.tools(),
         )
 
     def register(self, plugin_id: str, tools: tuple[ToolSpec[Any], ...]) -> None:
@@ -198,9 +159,6 @@ class TaskControl:
     def available_tools(self, task: AgentTask) -> tuple[ToolSpec[Any], ...]:
         return tuple(tool for tool in self._task_tools(task).values() if tool.available(task))
 
-    def _memory_available(self, task: AgentTask) -> bool:
-        return self.agent.config.memory.enabled and bool(task.memory.read_domains)
-
     @contextlib.asynccontextmanager
     async def turn(self, task_id: str):
         task = await to_thread.run_sync(self.agent.store.task_request, task_id)
@@ -217,10 +175,7 @@ class TaskControl:
         control.chmod(0o600)
         try:
             command = shlex.join(client_command(control))
-            summaries = []
-            if self._memory_available(task):
-                summaries = await to_thread.run_sync(self.agent.memory.list_summaries, task.memory)
-            memory_context = build_memory_context(task, summaries, enabled=self.agent.config.memory.enabled)
+            memory_context = await self.agent.memory_plugin.context(task)
             prompt = (
                 f"\nNyanpasu task control (private, this turn only). Only the root publishes externally.\n"
                 f"Pipe a JSON request to: {command} -\n"
@@ -328,40 +283,6 @@ class TaskControl:
     async def _complete(self, task: AgentTask, request: Completion) -> dict[str, Any]:
         result = await to_thread.run_sync(self._freeze, task.task_id, request)
         return {"frozen": True, "artifacts": result["artifacts"]}
-
-    async def _memory_search(self, task: AgentTask, request: MemorySearch) -> list[dict[str, Any]]:
-        maximum = self.agent.config.memory.max_results_per_search
-        notes = await to_thread.run_sync(
-            functools.partial(
-                self.agent.memory.search,
-                task.memory,
-                request.query,
-                topics=request.topics,
-                limit=min(request.limit if request.limit is not None else maximum, maximum),
-            )
-        )
-        return [
-            {
-                "id": note.id,
-                "context_key": note.context_key,
-                "title": note.title,
-                "topics": list(note.topics),
-                "body": search_excerpt(note.body, request.query),
-                "revision": note.revision,
-            }
-            for note in notes
-        ]
-
-    async def _memory_read(self, task: AgentTask, request: MemoryRead) -> dict[str, Any]:
-        source = await to_thread.run_sync(self.agent.memory.read, task.memory, request.source_id)
-        result = source.to_dict()
-        if not request.include_trace:
-            result["sources"] = [ref for ref in source.sources if ref.startswith(("task:", "https://", "http://"))]
-        result["omitted_trace_references"] = len(source.sources) - len(result["sources"])
-        return result
-
-    async def _memory_describe(self, task: AgentTask, request: EmptyInput) -> dict[str, Any]:
-        return await to_thread.run_sync(self.agent.memory.describe, task.memory)
 
     def _freeze(self, task_id: str, completion: Completion) -> dict[str, Any]:
         store = self.agent.store

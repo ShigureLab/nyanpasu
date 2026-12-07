@@ -112,6 +112,8 @@ When upgrading from separate context homes, stop the service and merge their nat
 
 ## Background memory
 
+The `nyanpasu-memory` runtime plugin owns the on-disk corpus, recall tools, context injection and background extraction. Each agent loads its own plugin instance. The service schedules its jobs and enforces task access. Existing installations use the same state directory and `[memory]` settings.
+
 Background memory scans completed root tasks with a contribution audience every 60 seconds and waits until their context has been idle for 5 minutes, with no queued, running, or waiting task. These intervals are configurable with `memory.sweep_interval_seconds` and `memory.idle_after_seconds`. Completed task records and extraction receipts are the durable backlog, so a restart retains work that has not yet been processed; an explicit `memory-rebuild` bypasses the idle window.
 
 `memory_extraction` maintains one detailed Markdown account per audience, context, and context generation. It combines consecutive small contributions into bounded evidence batches, preserving each task's scope and chronology, and updates the existing account with useful new knowledge. Large contributions retain stable chunks for interrupted-work recovery. Extraction receipts advance only with a committed batch and prevent repeated processing. Task and native evidence references accumulate with the account, while original history remains available through tasks and transcripts.

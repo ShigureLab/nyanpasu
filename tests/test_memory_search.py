@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 import pytest
-
-from nyanpasu.memory_search import bm25_scores, search_excerpt, tokenize, topic_terms
+from nyanpasu_memory.search import bm25_scores, search_excerpt, tokenize, topic_terms
 
 
 def test_tokenization_normalizes_unicode_and_preserves_code_identifiers():
