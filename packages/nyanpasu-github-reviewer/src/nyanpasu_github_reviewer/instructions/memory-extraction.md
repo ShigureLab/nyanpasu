@@ -11,6 +11,7 @@ Maintain two complementary parts of this PR's memory:
    Relabel mistakenly attributed agent comments as agent reports; keep independently verified
    technical mechanisms under PR substance. If identity is unknown, explicitly say so rather
    than asserting human authorship.
+   Keep the concrete area a human reviewed on their own initiative, their contribution and its source. A bare approval only establishes participation on that PR. Preserve explicit handoffs with their scope and date.
    Preserve new human advice about review methods, but exclude the fixed reviewer workflow.
 
 2. PR substance: explain the problem solved and the core before/after behavior or contract,

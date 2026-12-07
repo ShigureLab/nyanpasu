@@ -15,7 +15,7 @@ from nyanpasu_github.instructions import instruction_documents_for_repo
 from nyanpasu_github.models import GitHubIntegrationConfig, github_integration_from_config
 from nyanpasu_github.workspace import pull_request_workspace_ref
 from nyanpasu_memory.consolidation import MemoryPolicy
-from nyanpasu_memory.store import MemoryAccess
+from nyanpasu_memory.store import MemoryAccess, MemoryService, Participation
 
 from nyanpasu.control_tools import EmptyInput, ToolSpec
 from nyanpasu.git_ops import safe_slug
@@ -33,7 +33,7 @@ from nyanpasu_github_reviewer.codenip import (
     prepare_codenip,
 )
 from nyanpasu_github_reviewer.events import event_dedupe_key, parse_github_event
-from nyanpasu_github_reviewer.memory_evidence import fetch_review_feedback
+from nyanpasu_github_reviewer.memory_evidence import fetch_review_feedback, review_participation
 from nyanpasu_github_reviewer.models import (
     GitHubReviewerConfig,
     PullRequestRef,
@@ -138,6 +138,7 @@ class GitHubReviewerPlugin:
                 config,
                 store=self.store,
                 agent=GitHubPollAgent(self),
+                observe_review=self.observe_review,
                 event_status=self.state_store.task_status,
             )
             self.poller_task = asyncio.create_task(poller.run_forever())
@@ -186,12 +187,38 @@ class GitHubReviewerPlugin:
             except json.JSONDecodeError as exc:
                 raise HTTPException(status_code=400, detail=f"invalid JSON payload: {exc}") from exc
             event = parse_github_event(github_event, delivery_id, payload, agent_login=self.config.github_login)
+            await self.observe_review(event)
             result = await self.dispatch_event(event)
             if result.get("deferred"):
                 raise HTTPException(status_code=503, detail="Could not verify live PR eligibility.")
             return result
 
         return router
+
+    async def observe_review(self, event: ReviewEvent) -> None:
+        """Index human contributions even when the event requires no agent reply."""
+        pr = event.pr
+        if not self.runtime or not self.config or pr is None or pr.repo not in self.config.repos:
+            return
+        memory = self.runtime.config.memory
+        access = self.config.repos[pr.repo].memory_access(pr.repo)
+        if (
+            not memory.enabled
+            or not memory.consolidate
+            or not access.write_domain
+            or event.raw.get("action") not in {"created", "edited", "updated", "submitted"}
+        ):
+            return
+        if event.github_event == "pull_request_review_comment":
+            key, category = "comment", "inline comment"
+        elif event.github_event == "pull_request_review":
+            key, category = "review", "review"
+        else:
+            return
+        point = review_participation(pr.repo, category, event.raw.get(key) or {}, self.config.github_login)
+        if point:
+            store = MemoryService(self.runtime.config.memory_dir)
+            await asyncio.to_thread(store.record_participation, access, f"github:{pr.key}", [Participation(**point)])
 
     async def dispatch_event(self, event: ReviewEvent, *, wait_for_review: bool = False) -> dict[str, Any]:
         assert self.runtime is not None

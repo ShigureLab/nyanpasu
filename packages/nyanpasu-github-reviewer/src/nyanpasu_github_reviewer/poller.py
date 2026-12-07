@@ -6,7 +6,7 @@ import hashlib
 import json
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime
 from itertools import count
 from typing import TYPE_CHECKING, Any, Protocol
@@ -54,6 +54,7 @@ class GitHubEventsPoller:
         *,
         store: GitHubReviewerStore | None = None,
         agent: PollAgent | None = None,
+        observe_review: Callable[[ReviewEvent], Awaitable[None]] | None = None,
         event_status: Callable[[str], str | None] | None = None,
         list_repo_events: GhListRepoEvents | None = None,
         list_pull_requests: GhListPullRequests | None = None,
@@ -68,6 +69,7 @@ class GitHubEventsPoller:
             raise ValueError("PollAgent is required")
         self.store = store
         self.agent = agent
+        self.observe_review = observe_review
         self.event_status = event_status or (lambda _: None)
         self.list_repo_events = list_repo_events or list_repo_events_with_gh
         self.list_pull_requests = list_pull_requests or list_pull_requests_with_gh
@@ -306,6 +308,8 @@ class GitHubEventsPoller:
         for raw in window:
             delivery_id = _delivery_id_from_repo_event(repo, raw)
             event = event_from_repo_event(raw, delivery_id=delivery_id, agent_login=self.config.github_login)
+            if self.observe_review and event is not None:
+                await self.observe_review(event)
             if event is None or event.action not in (ReviewAction.REVIEW, ReviewAction.CLEANUP):
                 ignored += 1
                 reason = _repo_event_ignore_reason(raw, event)
@@ -622,6 +626,8 @@ class GitHubEventsPoller:
                     delivery_id=delivery_id,
                     agent_login=self.config.github_login,
                 )
+                if self.observe_review and event is not None:
+                    await self.observe_review(event)
                 if event is None or event.action is not ReviewAction.REVIEW:
                     ignored += 1
                     pr_ignored += 1

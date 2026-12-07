@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from nyanpasu_memory.search import bm25_scores, tokenize
+from nyanpasu_memory.search import bm25_scores, tokenize, topic_terms
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
@@ -76,6 +76,17 @@ class MemoryAccess:
 
     def to_dict(self) -> dict[str, Any]:
         return {"read_domains": list(self.read_domains), "write_domain": self.write_domain}
+
+
+@dataclass(frozen=True)
+class Participation:
+    repository: str
+    actor: str
+    role: str
+    path: str
+    detail: str
+    observed_at: str
+    url: str
 
 
 @dataclass(frozen=True)
@@ -419,6 +430,71 @@ class MemoryService:
         matches = [(score, source) for score, source in zip(scores, sources, strict=True) if score > 0]
         matches.sort(key=lambda item: (-item[0], item[1].title.casefold(), item[1].id))
         return [source for _, source in matches[:limit]]
+
+    def record_participation(
+        self, access: MemoryAccess, context_key: str, observations: Sequence[Participation]
+    ) -> None:
+        """Merge original provider records under the audience lock, independently of agent turns."""
+        domain = self._write_domain(access)
+        if not observations:
+            return
+        with self._locked(domain, write=True) as directory:
+            repo = observations[0].repository.casefold()
+            folder = directory / "participation" / hashlib.sha256(repo.encode()).hexdigest()
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path = folder / (hashlib.sha256(context_key.encode()).hexdigest() + ".json")
+            entries = json.loads(path.read_bytes())["entries"] if path.exists() else {}
+            changed = False
+            for item in observations:
+                if item.repository.casefold() != repo:
+                    raise ValueError("participation for one context must belong to one repository")
+                previous = entries.get(item.url)
+                if previous and previous["observed_at"] > item.observed_at:
+                    continue
+                value = asdict(item)
+                if previous != value:
+                    entries[item.url] = value
+                    changed = True
+            if changed:
+                self._atomic_write(path, _json({"context": context_key, "entries": entries}))
+
+    def find_participants(
+        self, access: MemoryAccess, repository: str, query: str, *, limit: int = 5
+    ) -> list[dict[str, Any]]:
+        """Rank original contributions and the technical topics of their published context."""
+        observed = []
+        repo_id = hashlib.sha256(repository.casefold().encode()).hexdigest()
+        for domain in access.read_domains:
+            with self._locked(domain) as directory:
+                folder = directory / "participation" / repo_id
+                if not folder.exists():
+                    continue
+                sources = {
+                    s.context_key: s for s in self._sources(directory, domain, self._manifest(directory, domain))
+                }
+                for path in sorted(folder.glob("*.json")):
+                    data = json.loads(path.read_bytes())
+                    context = data["context"]
+                    source = sources.get(context)
+                    title, topics = (source.title, source.topics) if source else (context, ())
+                    observed.extend((item, context, title, topics) for item in data["entries"].values())
+        scores = bm25_scores(
+            topic_terms(query),
+            [
+                ((item["path"], 5.0), (item["detail"], 3.0), (title, 1.0), (" ".join(topics), 1.0))
+                for item, _, title, topics in observed
+            ],
+            prefix=True,
+        )
+        hits = sorted(
+            zip(scores, observed, strict=True), key=lambda hit: (hit[0], hit[1][0]["observed_at"]), reverse=True
+        )
+        choices = {}
+        for score, (item, context, _, topics) in hits:
+            if score <= 0 or len(choices) >= limit:
+                break
+            choices.setdefault(item["actor"].casefold(), {**item, "context": context, "topics": topics})
+        return list(choices.values())
 
     def list_summaries(self, access: MemoryAccess) -> list[MemorySummary]:
         result = []

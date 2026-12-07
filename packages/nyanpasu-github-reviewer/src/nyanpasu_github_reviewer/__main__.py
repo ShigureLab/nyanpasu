@@ -91,6 +91,7 @@ def poll(
             plugin_config,
             store=GitHubReviewerStore(core_config.db_path),
             agent=GitHubPollAgent(plugin),
+            observe_review=plugin.observe_review,
             event_status=agent.store.task_status,
         )
         try:
