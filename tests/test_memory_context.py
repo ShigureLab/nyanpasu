@@ -61,7 +61,7 @@ def test_utf8_budget_counts_rendered_escaping_and_preserves_whole_blocks(body):
     assert result.selected[0].reason.startswith("topic:")
 
 
-def test_all_domains_share_one_budget_and_do_not_truncate_summaries():
+def test_all_domains_share_one_budget_with_full_priority_and_expandable_candidates():
     items = [
         summary(
             f"prior-{index}",
@@ -78,15 +78,15 @@ def test_all_domains_share_one_budget_and_do_not_truncate_summaries():
     selected = {entry.id for entry in result.selected}
     blocks = injected_blocks(result)
 
-    assert 1 < len(selected) < len(items)
+    assert len(selected) == len(items)
+    assert blocks[0]["body"] == items[-2].body
     assert {item.domain for item in items if item.id in selected} == {"private", "public"}
     assert result.selected[0].id == items[-2].id
     assert result.bytes == len(result.prompt.encode("utf-8")) <= MEMORY_CONTEXT_MAX_BYTES
     assert {block["id"] for block in blocks} == selected
-    assert {block["id"]: block["body"] for block in blocks} == {
-        item.id: item.body for item in items if item.id in selected
-    }
-    assert {entry.reason for entry in result.skipped} == {"budget"}
+    index = [block for block in blocks if "excerpt" in block]
+    assert index and all(block["read"] == ["source"] for block in index)
+    assert {entry.id for entry in result.selected if entry.reason.startswith("index:")} == {b["id"] for b in index}
     assert len(selected) + len(result.skipped) == len(items)
     assert result == build_memory_context(task(), list(reversed(items)))
 
@@ -288,7 +288,7 @@ def test_disabled_or_unauthorized_memory_has_no_injection(access, enabled):
 
 
 def test_block_that_does_not_fit_leaves_room_for_a_smaller_complete_summary():
-    large = [summary(f"large-{index}", body="Diagnose checkpoint routing: " + "x" * 900) for index in range(12)]
+    large = [summary(f"large-{index}", body="Diagnose checkpoint routing: " + "x" * 900) for index in range(100)]
     small = summary("small", body="Checkpoint receipt.")
     for item in [*large, small]:
         validate_summary_block(item.id, item.body)
