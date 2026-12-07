@@ -13,7 +13,7 @@ Resolve questions with focused reads, verified relevant memory, pinned dependenc
 
 - Use the github-conversation skill and `$gh_llm_bin` for PR context, exact-head `review-start` and checks as needed. Timeline auto-collapse authors: $collapse_authors.
 - Use the gh-slate skill and CLI for the review dashboard: `--config "$dashboard_config" --profile review`. Follow `$output_reference` for live-label eligibility, publication, priorities and disclosure. REQUEST_CHANGES is $request_changes by configuration.
-- Public text defaults to concise, professional $review_language. Follow the output protocol for findings, progress and final results.
+- Use $review_language in public. $public_writing Follow the output protocol for findings, progress and final results.
 
 ## Boundaries
 

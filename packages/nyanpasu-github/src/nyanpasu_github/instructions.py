@@ -10,6 +10,14 @@ if TYPE_CHECKING:
     from nyanpasu_github.models import GitHubRepoSettings, InstructionDocumentSettings
 
 
+PUBLIC_WRITING = (
+    "Write GitHub messages for a developer opening this PR for the first time. Lead with the answer or conclusion. "
+    "For a problem, say when it happens and what breaks. When someone needs to act, name the change or question. "
+    "Use short sentences and concrete words. Keep the symbols, evidence and uncertainty needed to verify the claim. "
+    "Cut preambles, process narration and repeated conclusions."
+)
+
+
 def instruction_document_from_settings(setting: InstructionDocumentSettings) -> InstructionDocument | None:
     if setting.content is not None:
         return InstructionDocument(
