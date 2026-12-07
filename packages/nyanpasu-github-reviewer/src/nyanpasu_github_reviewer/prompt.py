@@ -41,6 +41,7 @@ def build_review_instructions(config: GitHubReviewerConfig, pr: PullRequestRef) 
         publication_mode=publication_mode(config),
         review_workflow=INSTRUCTIONS_DIR / "review-workflow.md",
         public_writing=PUBLIC_WRITING,
+        human_review=config.human_review_mode(pr.repo),
         output_reference=INSTRUCTIONS_DIR / "review-output.md",
         dashboard_config=TEMPLATES_DIR / "boards.toml",
     )

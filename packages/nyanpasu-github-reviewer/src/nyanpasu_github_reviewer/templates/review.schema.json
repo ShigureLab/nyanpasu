@@ -27,6 +27,21 @@
       }
     },
     "summary": { "type": "string", "minLength": 1 },
+    "human_review": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["login", "path", "question", "reason", "evidence"],
+        "properties": {
+          "login": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9-]{0,38}$" },
+          "path": { "type": "string", "minLength": 1 },
+          "question": { "type": "string", "minLength": 1 },
+          "reason": { "type": "string", "minLength": 1 },
+          "evidence": { "type": "string", "format": "uri", "pattern": "^https://github[.]com/" }
+        }
+      }
+    },
     "stages": {
       "type": "object",
       "additionalProperties": false,

@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from nyanpasu_memory.store import MemoryAccess
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from nyanpasu.config import EnvCommand
 from nyanpasu.environment import resolve_env_value
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 
 class GitHubModel(BaseModel):
@@ -184,7 +187,7 @@ class PullRequestRef(GitHubModel):
         }
 
 
-def repo_configs_from_settings(repos: dict[str, GitHubRepoSettings]) -> dict[str, GitHubRepoConfig]:
+def repo_configs_from_settings(repos: Mapping[str, GitHubRepoSettings]) -> dict[str, GitHubRepoConfig]:
     return {
         repo: GitHubRepoConfig(
             repo=repo,

@@ -12,6 +12,12 @@ Only the parent publishes. Publish a verified actionable finding when ready, wit
 
 Once the pinned diff is understood, lead the dashboard `summary` with what changed for each affected module or caller (before → after). If human judgment would help, point to one or two concrete questions and link the relevant lines at the reviewed commit. Refresh this overview when the behavior changes; keep progress in the stages. Before a long experiment or wait, save evidence in the existing plan and update the dashboard; no separate checkpoint report is required.
 
+### Human review
+
+When the overview leaves a specific decision for a maintainer, identify who has made or reviewed that decision before. In preview or request mode look up the changed behavior or symbol with `memory.participants` and `memory.search` when available. Check the linked contribution, later handoffs and current PR discussion. Where needed blame the _base_ lines, follow their commit through moves or formatting, and verify the GitHub author. A bare approval, the last edit, and your own earlier suggestion are weak evidence. Skip an invitation if the question is already answered or no suitable person is supported. Off mode skips this work.
+
+Use `review-invite` with the changed path, the specific question, a short reason for this person and the original public permalink. Preview mode keeps the result in the private review plan. In request mode, after a successful preview, put that exact suggestion in the dashboard’s `human_review` list, then use the same tool with `send: true`. Write names without mentions. Use this tool for invitations; a recommendation never gates the agent's review decision. On later turns preserve relevant reasons and retire stale suggestions when the scope changes.
+
 ### Notification rules
 
 Publish the initial review result once. On later turns, a new review or reply requires a new actionable finding, a material change to an existing concern or the review decision, or an outstanding human request that needs an answer. Compare the substance with already published results; a new head, base, review-run identity, additional validation or completed stage alone does not warrant a notification.

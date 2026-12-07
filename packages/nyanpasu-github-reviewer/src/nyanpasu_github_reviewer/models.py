@@ -2,17 +2,21 @@ from __future__ import annotations
 
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from nyanpasu_github.models import (
     GitHubRepoConfig as RepoConfig,
-    GitHubRepoSettings as RepoSettings,
+    GitHubRepoSettings,
     InstructionDocumentSettings,
     PullRequestRef,
     as_str_tuple,
     repo_configs_from_settings,
 )
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
+
+
+class RepoSettings(GitHubRepoSettings):
+    human_review: Literal["off", "preview", "request"] = "preview"
 
 
 class ReviewAction(StrEnum):
@@ -159,6 +163,12 @@ class GitHubReviewerConfig(BaseModel):
     @property
     def repo_configs(self) -> dict[str, RepoConfig]:
         return repo_configs_from_settings(self.repos)
+
+    def human_review_mode(self, repo: str) -> Literal["off", "preview", "request"]:
+        settings = self.repos.get(repo)
+        if settings is None or settings.human_review == "off":
+            return "off"
+        return settings.human_review if self.can_publish else "preview"
 
     @property
     def can_publish(self) -> bool:

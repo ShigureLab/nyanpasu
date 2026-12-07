@@ -309,3 +309,10 @@ Automatic follow-up events should not post noise. If an existing unresolved thre
 Polling cannot perfectly reproduce every GitHub delivery. If a comment is created and deleted between poll cycles, the plugin may never see it. If many commits land between cycles, the review should compare the last reviewed head against the latest head rather than replaying every intermediate commit as separate agent turns.
 
 The reliability goal is not byte-for-byte webhook replay. The goal is to avoid missing actionable final state changes, especially fork PR head updates, mentions, review-thread replies, and review decisions.
+
+### Human reviewer requests
+
+Set `human_review` in a repository's reviewer settings to `preview` (default), `request`, or `off`.
+Preview keeps the candidate, question and evidence in the private review plan. Request mode publishes the reason
+on the existing dashboard and uses GitHub's review request endpoint when publishing is enabled. A request
+asks a person about a changed file and does not alter merge requirements.
