@@ -7,7 +7,6 @@ from string import Template
 from typing import TYPE_CHECKING
 
 from nyanpasu_github_reviewer.models import ReviewTrigger
-from nyanpasu_github_reviewer.pr_split import SPLIT_LINE_THRESHOLD, changed_line_count
 
 if TYPE_CHECKING:
     from nyanpasu.targets import ExecutionTarget
@@ -114,7 +113,6 @@ def build_review_prompt(
     triggers: tuple[ReviewTrigger, ...],
     has_session: bool = False,
     previous_task_head: str | None = None,
-    inventory: dict | None = None,
     review_delta: dict | None = None,
 ) -> str:
     notices = [followup_notice(trigger) for trigger in triggers]
@@ -141,10 +139,6 @@ def build_review_prompt(
             lines.append("Recheck open findings: " + json.dumps(findings, ensure_ascii=False, separators=(",", ":")))
     elif previous_task_head:
         lines.append(f"Previous task head (not proof of completed review): {previous_task_head}")
-    if inventory is not None:
-        changed_lines = changed_line_count(inventory)
-        if changed_lines > SPLIT_LINE_THRESHOLD:
-            lines.append(f"PR split analysis required: {changed_lines} direct-base changed lines.")
     if pr.stack is not None:
         lines.append(f"Stack #{pr.stack.number}; trunk: {pr.stack.base_ref}. Review this PR's direct-base diff.")
     for trigger, notice in zip(triggers, notices, strict=True):

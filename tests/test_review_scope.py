@@ -20,7 +20,6 @@ from nyanpasu.web import WebPluginRuntime
 from nyanpasu_github_reviewer.codenip import codenip_rule_request
 from nyanpasu_github_reviewer.models import GitHubReviewerConfig, PullRequestRef, RepoSettings, ReviewTrigger
 from nyanpasu_github_reviewer.plugin import GitHubReviewerPlugin
-from nyanpasu_github_reviewer.pr_split import changed_line_count
 from nyanpasu_github_reviewer.scope import (
     build_inventory,
     build_review_delta,
@@ -213,7 +212,7 @@ async def test_stack_ranges_are_pinned_and_rechecked_before_publication(tmp_path
     runtime = _config(tmp_path)
     inventory = build_inventory(runtime, task)
     assert [item["path"] for item in inventory["files"]] == ["upper.txt"]
-    assert changed_line_count(inventory) == 1  # The large lower layer must not trigger splitting this PR.
+    assert inventory["files"][0]["additions"] == 1
     task = task.model_copy(update={"metadata": {**task.metadata, "review_inventory": inventory}})
     plugin = GitHubReviewerPlugin(
         GitHubReviewerConfig(

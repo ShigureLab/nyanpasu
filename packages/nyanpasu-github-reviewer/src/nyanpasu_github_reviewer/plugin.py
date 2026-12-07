@@ -43,7 +43,6 @@ from nyanpasu_github_reviewer.models import (
 )
 from nyanpasu_github_reviewer.poller import GitHubEventsPoller
 from nyanpasu_github_reviewer.pr_compare import prepare_pr_compare, validate_pr_compare_child
-from nyanpasu_github_reviewer.pr_split import prepare_pr_split, validate_pr_split_child
 from nyanpasu_github_reviewer.prompt import (
     CI_NOTICE,
     INSTRUCTIONS_DIR,
@@ -323,9 +322,6 @@ class GitHubReviewerPlugin:
                 "reviewer child roles are supplied by the plugin; omit developer_instructions, "
                 f"move task-specific constraints to {destination}, and retry the create request"
             )
-        if request.purpose == "pr-split":
-            assert self.config is not None
-            return prepare_pr_split(self.config, parent, request)
         if request.purpose == "pr-compare":
             assert self.config is not None
             assert self.runtime is not None
@@ -386,9 +382,6 @@ class GitHubReviewerPlugin:
                 if child.metadata.get("purpose") == "ci-analysis":
                     validate_ci_child(parent, child)
                     continue
-                if child.metadata.get("purpose") == "pr-split":
-                    validate_pr_split_child(parent, child)
-                    continue
                 if child.metadata.get("purpose") == "pr-compare":
                     validate_pr_compare_child(parent, child)
                     continue
@@ -407,8 +400,6 @@ class GitHubReviewerPlugin:
             except ValueError as exc:
                 if child.metadata.get("purpose") == "ci-analysis":
                     error = f"CI analysis cannot resume: {exc}. Refresh CI and dispatch with a new request_key."
-                elif child.metadata.get("purpose") == "pr-split":
-                    error = f"PR split analysis cannot resume: {exc}. Read review-inventory and dispatch with a new request_key."
                 elif child.metadata.get("purpose") == "pr-compare":
                     error = f"PR comparison cannot resume: {exc}. Read review-inventory and dispatch with a new request_key."
                 else:
@@ -749,7 +740,6 @@ class GitHubReviewerPlugin:
             triggers=triggers,
             has_session=bool(context and context.thread_id),
             previous_task_head=context.revision if context else None,
-            inventory=inventory,
             review_delta=review_delta,
         )
         return task.model_copy(

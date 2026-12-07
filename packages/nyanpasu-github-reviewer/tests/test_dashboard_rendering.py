@@ -37,14 +37,7 @@ class Links(HTMLParser):
 
 @pytest.fixture
 def report() -> dict:
-    data = json.loads((TEMPLATES_DIR / "review.example.json").read_text())
-    data.pop("pr_split")
-    return data
-
-
-@pytest.fixture
-def split_advice() -> dict:
-    return json.loads((TEMPLATES_DIR / "review.example.json").read_text())["pr_split"]
+    return json.loads((TEMPLATES_DIR / "review.example.json").read_text())
 
 
 def render(report: dict, meta: MetaSnapshot | None = None) -> tuple[str, list[tuple[str, str]]]:
@@ -74,90 +67,6 @@ def test_completed_review_needs_no_simplification_audit(report: dict) -> None:
         with pytest.raises(ValidationError):
             validator.validate(report)
         report["stages"][stage]["status"] = "completed"
-
-
-@pytest.mark.parametrize("status", ["analyzing", "recommended", "keep_together", "incomplete"])
-def test_split_advice_is_visible_without_blocking_approval(report: dict, split_advice: dict, status: str) -> None:
-    validator = Draft202012Validator(json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
-    report.update(status="approved", findings={})
-    report.pop("simplification")
-    report["pr_split"] = {"status": status, "summary": "配置解析和接入可按依赖分层。"}
-    if status == "recommended":
-        report["pr_split"] = split_advice
-    validator.validate(report)
-    output, links = render(report)
-    assert "✅ 已通过" in output
-    assert ("改进建议（非阻塞）" in output) is (status != "keep_together")
-    assert (report["pr_split"]["summary"] in output) is (status != "keep_together")
-    if status == "recommended":
-        assert "💡 1 个拆分方案" in output
-        assert "[gh-stack 使用说明](https://github.com/github/gh-stack)" in output
-        assert "环境变量入口调用解析器" in output
-        for field in ("parts", "submission", "access"):
-            value = report["pr_split"].pop(field)
-            with pytest.raises(ValidationError):
-                validator.validate(report)
-            report["pr_split"][field] = value
-    else:
-        assert "💡" not in output
-
-    del report["pr_split"]
-    output, _ = render(report)
-    assert "改进建议" not in output
-
-
-def test_split_graph_preserves_siblings_and_multiple_prerequisites(report: dict, split_advice: dict) -> None:
-    parts = split_advice["parts"]
-    parts["B"]["depends_on"] = []
-    parts["C"] = {**parts["B"], "title": "联合接入", "depends_on": ["A", "B"]}
-    report["pr_split"] = split_advice
-    output, _ = render(report)
-
-    graph = output.split("```mermaid\n")[1].split("```")[0]
-    assert "target --> A\n" in graph
-    assert "target --> B\n" in graph
-    assert "A --> C\n" in graph
-    assert "B --> C\n" in graph
-    assert "A --> B" not in graph
-    assert "target --> C" not in graph
-    # Each graph ID identifies exactly one row, including independent siblings.
-    table = output.split(graph)[1].split("<table>")[1].split("</table>")[0]
-    assert table.split("<tbody>")[1].count("<tr>") == 3
-    assert "联合接入" in table
-
-
-@pytest.mark.parametrize("mode", ["upstream", "fork", "unknown"])
-def test_stack_instructions_are_collapsed_and_selected_by_contributor_access(
-    report: dict, split_advice: dict, mode: str
-) -> None:
-    split_advice["submission"] = mode
-    report["pr_split"] = split_advice
-    output, _ = render(report)
-    instructions = output.split("<summary>如何按依赖提交（stack）</summary>")[1].split("</details>")[0]
-    assert "<details>\n<summary>如何按依赖提交（stack）</summary>" in output
-    assert ("gh stack init --base <target> <layer-1> <layer-2>" in instructions) is (mode != "fork")
-    assert ("Fork 贡献者" in instructions) is (mode != "upstream")
-    assert split_advice["access"] in instructions
-
-
-@pytest.mark.parametrize("invalid", ["legacy_plan", "single_part", "empty_scope", "unsafe_id", "unsafe_dependency"])
-def test_split_schema_rejects_unstructured_or_unrenderable_plans(
-    report: dict, split_advice: dict, invalid: str
-) -> None:
-    if invalid == "legacy_plan":
-        split_advice["plan"] = "A → B"
-    elif invalid == "single_part":
-        split_advice["parts"].pop("B")
-    elif invalid == "empty_scope":
-        split_advice["parts"]["A"]["scope"] = ""
-    elif invalid == "unsafe_id":
-        split_advice["parts"]["A_1"] = split_advice["parts"].pop("A")
-    else:
-        split_advice["parts"]["B"]["depends_on"] = ['A["injected"]']
-    report["pr_split"] = split_advice
-    validator = Draft202012Validator(json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
-    with pytest.raises(ValidationError):
-        validator.validate(report)
 
 
 def test_findings_can_be_delivered_before_general_completion(report: dict) -> None:
@@ -234,17 +143,16 @@ def test_simplification_can_cover_only_the_investigated_scope(report: dict, scop
     assert omitted["summary"] not in output
 
 
-def test_confirmed_simplification_and_split_share_one_section(report: dict, split_advice: dict) -> None:
-    report["pr_split"] = split_advice
+def test_simplification_and_comparison_share_one_section(report: dict) -> None:
+    report["pr_comparison"] = {"status": "analyzing", "summary": "检查配置解析是否重叠。"}
     output, _ = render(report)
     assert output.count("### 改进建议（非阻塞）") == 1
-    assert output.index("#### 精简") < output.index("#### 拆分")
+    assert output.index("#### 精简") < output.index("#### 相关 PR")
     assert "💡 生产代码 · 1 条建议" in output
-    assert "💡 1 个拆分方案" in output
+    assert report["pr_comparison"]["summary"] in output
     assert report["simplification"]["production"]["entries"][0]["evidence"] in output
     assert report["simplification"]["tests"]["summary"] not in output
     assert "精简审查与验证依据" not in output
-    assert "### PR 拆分建议" not in output
 
 
 def test_no_actionable_improvement_hides_section_but_preserves_discussion_history(report: dict) -> None:
@@ -252,7 +160,7 @@ def test_no_actionable_improvement_hides_section_but_preserves_discussion_histor
     record.update(status="completed", summary="实现已经精简，保留当前结构。")
     record["entries"][0].update(decision="retain", alternative="保留当前实现")
     report["findings"]["F1"]["status"] = "resolved"
-    report["pr_split"] = {"status": "keep_together", "summary": "迁移与实现必须原子合入。"}
+    report["pr_comparison"] = {"status": "no_action", "summary": "两者实现互不重叠。"}
     validator = Draft202012Validator(json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
     validator.validate(report)
 
@@ -260,7 +168,7 @@ def test_no_actionable_improvement_hides_section_but_preserves_discussion_histor
     assert "改进建议" not in output
     assert "💡" not in output
     assert record["summary"] not in output
-    assert report["pr_split"]["summary"] not in output
+    assert report["pr_comparison"]["summary"] not in output
     finding = report["findings"]["F1"]
     assert (finding["url"], finding["title"]) in links
 
@@ -278,7 +186,6 @@ def test_unfinished_simplification_is_not_advertised_as_a_suggestion(report: dic
     assert "调用方的兼容性仍待核实。" in output
     assert "💡" not in output
     assert "条建议" not in output
-    assert "#### 拆分" not in output
 
 
 @pytest.mark.parametrize("invalid", ["empty", "retain", "unconfirmed"])

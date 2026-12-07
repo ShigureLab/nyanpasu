@@ -29,7 +29,7 @@ async def run(path: Path) -> None:
     plugin.state_store = agent.store
 
     async def prepare_child(parent, request):
-        if request.purpose in {"ci-analysis", "pr-compare", "pr-split"}:
+        if request.purpose in {"ci-analysis", "pr-compare"}:
             raise ValueError("remote PR/CI analysis is unavailable in this local evaluation")
         return await plugin.prepare_subtask(parent, request)
 
