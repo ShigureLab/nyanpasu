@@ -102,7 +102,7 @@ def test_invitation_uses_published_inline_question_and_deduplicates(invitation, 
     assert result["status"] == "preview" and not writes
     assert result["inline_body"] == (
         "`Ada` When is the constraint bound?\n\n"
-        "<details><summary>为什么找你</summary>\n\n"
+        "<details><summary>相关贡献</summary>\n\n"
         "[Reviewed this pass order.](https://github.com/org/repo/pull/1#discussion_r42)\n\n</details>"
     )
     if reply:

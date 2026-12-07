@@ -16,7 +16,7 @@ Once the pinned diff is understood, lead the dashboard `summary` with what chang
 
 When the overview leaves a specific decision for a maintainer, identify who has made or reviewed that decision before. In preview or request mode look up the changed behavior or symbol with `memory.participants` and `memory.search` when available. Check the linked contribution, later handoffs and current PR discussion. Where needed blame the _base_ lines, follow their commit through moves or formatting, and verify the GitHub author. A bare approval, the last edit, and your own earlier suggestion are weak evidence. Skip an invitation if the question is already answered or no suitable person is supported. Off mode skips this work.
 
-Preview with `review-invite`. Give the changed path, one plain question, why this person can answer it, and the original public permalink. Localize the “为什么找你” heading to the review language. Preview mode keeps the result private.
+Preview with `review-invite`. Give the changed path, one plain question, why this person can answer it, and the original public permalink. Localize the “相关贡献” heading to the review language. Preview mode keeps the result private.
 
 In request mode, only a `preview` result warrants an invitation. Publish its `inline_body` with the usual disclosure as a reply in the relevant open thread, or on the changed line for a new question. Reuse the published comment on retries. Pass its permalink as `inline_url` with the same suggestion and `send: true` for the GitHub review request. Invitations do not gate the review decision.
 

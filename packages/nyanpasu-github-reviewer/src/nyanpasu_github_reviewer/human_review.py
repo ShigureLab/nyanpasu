@@ -20,7 +20,7 @@ class ReviewerSuggestion(BaseModel):
     question: str = Field(min_length=1, max_length=500)
     reason: str = Field(min_length=1, max_length=500)
     evidence: str = Field(min_length=1, max_length=1024)
-    reason_heading: str = Field(default="为什么找你", min_length=1, max_length=80, description="In the review language")
+    reason_heading: str = Field(default="相关贡献", min_length=1, max_length=80, description="In the review language")
 
     def inline_body(self) -> str:
         return (
