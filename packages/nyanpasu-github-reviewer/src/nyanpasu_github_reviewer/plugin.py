@@ -511,7 +511,7 @@ class GitHubReviewerPlugin:
             ),
             ToolSpec(
                 "review-invite",
-                "Check a scoped human reviewer suggestion. Set send only in request mode after the reason is on the current review dashboard.",
+                "Preview an inline reviewer invitation. In request mode, send with its published inline_url.",
                 ReviewInvitation,
                 self.review_invite_control,
                 self._invitation_available,
@@ -573,18 +573,15 @@ class GitHubReviewerPlugin:
             raise ValueError("sending human review requests is disabled")
         if suggestion.path not in {item["path"] for item in task.metadata["review_inventory"]["files"]}:
             raise ValueError("the review question must concern a changed file")
-        source = self._verify_review(task)["source"]
+        self._verify_review(task)
         if _has_skip_review_label(self.config, pr):
             raise ValueError("the PR has opted out of review")
         login = evidence_actor(pr.repo, suggestion, self.config)
-        if request.send:
-            dashboard = read_review_dashboard(self.config, pr)
-            data = dashboard["data"] if dashboard else {}
-            if data.get("source") != source or suggestion.model_dump() not in data.get("human_review", []):
-                raise ValueError("publish the current source, question and recommendation on the dashboard first")
+        status = invitation_status(self.config, pr, login, request)
         return {
-            "status": invitation_status(self.config, pr, login, send=request.send),
+            "status": status,
             "suggestion": suggestion.model_dump(),
+            **({"inline_body": suggestion.inline_body()} if status == "preview" else {}),
         }
 
     async def codenip_dispatch_control(self, task: AgentTask, request: CodenipDispatchInput) -> dict:

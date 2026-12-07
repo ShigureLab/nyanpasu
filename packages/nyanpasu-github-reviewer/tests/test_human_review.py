@@ -48,8 +48,15 @@ def invitation(tmp_path, monkeypatch):
     module = importlib.import_module("nyanpasu_github_reviewer.plugin")
     monkeypatch.setattr(plugin, "_verify_review", lambda _: {"source": source})
     monkeypatch.setattr(module, "_has_skip_review_label", lambda *_: False)
-    dashboard = {"source": source, "human_review": [selection.model_dump()]}
-    monkeypatch.setattr(module, "read_review_dashboard", lambda *_: {"data": dashboard})
+    comment_url = pr["url"] + "#discussion_r51"
+    comment = {
+        "html_url": comment_url,
+        "user": {"login": "robot"},
+        "path": selection.path,
+        "body": selection.inline_body() + "\n\n<div>disclosure</div>",
+        "pull_request_review_id": 61,
+    }
+    review = {"submitted_at": "2026-12-07T00:00:00Z"}
     current = {
         "state": "open",
         "draft": False,
@@ -71,6 +78,10 @@ def invitation(tmp_path, monkeypatch):
             return current
         if "pulls/comments/42" in args[-1]:
             return {"html_url": selection.evidence, "body": "Bind the constraint before lowering.", "user": actor}
+        if args[-1] == "repos/org/repo/pulls/comments/51":
+            return comment
+        if args[-1] == "repos/org/repo/pulls/2/reviews/61":
+            return review
         if "--paginate" in args:
             return [[], timeline]
         assert args[-1] == "repos/org/repo/pulls/2"
@@ -78,29 +89,63 @@ def invitation(tmp_path, monkeypatch):
 
     monkeypatch.setattr(human_review, "gh_json", gh)
 
-    def call(send=False):
-        return plugin._review_invite(task, ReviewInvitation(suggestion=selection, send=send))["status"]
+    def call(send=False, inline_url=comment_url):
+        return plugin._review_invite(task, ReviewInvitation(suggestion=selection, send=send, inline_url=inline_url))
 
-    return call, plugin, current, actor, timeline, dashboard, writes
+    return call, plugin, current, actor, timeline, comment, review, writes
 
 
-def test_request_checks_evidence_dashboard_current_pr_and_deduplicates(invitation):
-    call, _, _, _, _, dashboard, writes = invitation
-    assert call() == "preview" and not writes
-    saved = dashboard.pop("human_review")
-    with pytest.raises(ValueError, match="dashboard"):
-        call(True)
-    dashboard["human_review"] = saved
-    assert call(True) == "requested"
-    assert call(True) == "already_involved"
+@pytest.mark.parametrize("reply", [False, True])
+def test_invitation_uses_published_inline_question_and_deduplicates(invitation, reply):
+    call, _, _, _, _, comment, _, writes = invitation
+    result = call(inline_url=None)
+    assert result["status"] == "preview" and not writes
+    assert result["inline_body"] == (
+        "`Ada` When is the constraint bound?\n\n"
+        "<details><summary>为什么找你</summary>\n\n"
+        "[Reviewed this pass order.](https://github.com/org/repo/pull/1#discussion_r42)\n\n</details>"
+    )
+    if reply:
+        comment.update(in_reply_to_id=50, commit_id="b" * 40)
+    assert call(True)["status"] == "requested"
+    assert call(True)["status"] == "already_involved"
     assert len(writes) == 1
+
+
+@pytest.mark.parametrize(
+    "url",
+    [None, "https://github.com/org/repo/pull/2#issuecomment-51", "https://github.com/org/repo/pull/3#discussion_r51"],
+)
+def test_request_requires_inline_permalink_on_this_pr(invitation, url):
+    call, *_, writes = invitation
+    with pytest.raises(ValueError, match="permalink"):
+        call(True, inline_url=url)
+    assert not writes
+
+
+@pytest.mark.parametrize("condition", ["other_pr", "other_path", "other_author", "unfolded", "pending"])
+def test_request_checks_published_comment(invitation, condition):
+    call, _, _, _, _, comment, review, writes = invitation
+    if condition == "other_pr":
+        comment["html_url"] = "https://github.com/org/repo/pull/3#discussion_r51"
+    if condition == "other_path":
+        comment["path"] = "other.py"
+    if condition == "other_author":
+        comment["user"] = {"login": "other"}
+    if condition == "unfolded":
+        comment["body"] = comment["body"].replace("<details>", "")
+    if condition == "pending":
+        review["submitted_at"] = None
+    with pytest.raises(ValueError, match="inline comment"):
+        call(True)
+    assert not writes
 
 
 @pytest.mark.parametrize(
     "condition", ["removed", "reviewed", "author", "skip", "changed_head", "wrong_actor", "dry_run"]
 )
 def test_invitation_rejections_do_not_notify(invitation, condition):
-    call, plugin, current, actor, timeline, _, writes = invitation
+    call, plugin, current, actor, timeline, _, _, writes = invitation
     if condition == "removed":
         timeline.append({"event": "review_request_removed", "requested_reviewer": actor})
     if condition == "reviewed":
@@ -116,7 +161,7 @@ def test_invitation_rejections_do_not_notify(invitation, condition):
     if condition == "dry_run":
         plugin.config = plugin.config.model_copy(update={"dry_run": True})
     if condition in {"removed", "reviewed", "author"}:
-        assert call(True) in {"already_involved", "ineligible"}
+        assert call(True)["status"] in {"already_involved", "ineligible"}
     else:
         with pytest.raises(ValueError):
             call(True)

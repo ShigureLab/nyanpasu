@@ -13,13 +13,6 @@
 
 {{ data.summary | md_body }}
 
-{% if data.human_review is defined and data.human_review %}
-**建议参与审查**
-
-{% for person in data.human_review -%}
-- {{ person.login | md_code }} · {{ person.path | md_code }} — {{ person.question | md_body }} {{ person.reason | md_body }} {{ "历史依据" | md_link(person.evidence) }}
-{% endfor %}
-{% endif -%}
 {% if data.stages is defined -%}
 <table>
 <thead>

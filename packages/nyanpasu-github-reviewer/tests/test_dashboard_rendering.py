@@ -265,18 +265,3 @@ def test_target_branch_preserves_complete_destination(report: dict) -> None:
     _, links = render(report, meta)
 
     assert ("https://github.com/redai-studio/Relax/tree/main", "main") in links
-
-
-def test_human_review_renders_scoped_question_and_evidence(report: dict) -> None:
-    url = "https://github.com/Org/Repo/pull/1#discussion_r42"
-    report["human_review"] = [
-        {
-            "login": "Ada",
-            "path": "compiler/pass.py",
-            "question": "哪一步绑定形状？",
-            "reason": "曾审查约束绑定顺序。",
-            "evidence": url,
-        }
-    ]
-    output, links = render(report)
-    assert "Ada" in output and "哪一步绑定形状" in output and (url, "历史依据") in links

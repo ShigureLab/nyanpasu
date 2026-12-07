@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from html import escape
 from typing import TYPE_CHECKING
 
 from nyanpasu_github.gh import gh_json
@@ -19,12 +20,21 @@ class ReviewerSuggestion(BaseModel):
     question: str = Field(min_length=1, max_length=500)
     reason: str = Field(min_length=1, max_length=500)
     evidence: str = Field(min_length=1, max_length=1024)
+    reason_heading: str = Field(default="为什么找你", min_length=1, max_length=80, description="In the review language")
+
+    def inline_body(self) -> str:
+        return (
+            f"`{self.login}` {self.question}\n\n"
+            f"<details><summary>{escape(self.reason_heading)}</summary>\n\n"
+            f"[{self.reason}]({self.evidence})\n\n</details>"
+        )
 
 
 class ReviewInvitation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     suggestion: ReviewerSuggestion
     send: bool = False
+    inline_url: str | None = Field(default=None, description="Permalink of the published inline invitation")
 
 
 def evidence_actor(repo: str, suggestion: ReviewerSuggestion, config: GitHubReviewerConfig) -> str:
@@ -60,7 +70,29 @@ def evidence_actor(repo: str, suggestion: ReviewerSuggestion, config: GitHubRevi
     return actor["login"]
 
 
-def invitation_status(config: GitHubReviewerConfig, pr: PullRequestRef, login: str, *, send: bool) -> str:
+def verify_inline_invitation(
+    config: GitHubReviewerConfig, pr: PullRequestRef, request: ReviewInvitation, own_login: str
+) -> None:
+    prefix = f"{pr.url}#discussion_r"
+    match = re.fullmatch(re.escape(prefix) + r"(\d+)", request.inline_url or "", re.IGNORECASE)
+    if not match:
+        raise ValueError("provide the published inline comment's permalink on this PR")
+    comment = gh_json(["api", f"repos/{pr.repo}/pulls/comments/{match[1]}"], env=config.gh_env)
+    if (
+        comment["html_url"].casefold() != match[0].casefold()
+        or comment["path"] != request.suggestion.path
+        or comment["user"]["login"].casefold() != own_login.casefold()
+        or not comment["body"].replace("\r\n", "\n").strip().startswith(request.suggestion.inline_body())
+    ):
+        raise ValueError("the inline comment must contain this invitation on the selected file under your account")
+    review = gh_json(
+        ["api", f"repos/{pr.repo}/pulls/{pr.number}/reviews/{comment['pull_request_review_id']}"], env=config.gh_env
+    )
+    if not review.get("submitted_at"):
+        raise ValueError("submit the pending inline comment before requesting review")
+
+
+def invitation_status(config: GitHubReviewerConfig, pr: PullRequestRef, login: str, request: ReviewInvitation) -> str:
     api = f"repos/{pr.repo}"
     pull = f"{api}/pulls/{pr.number}"
     user = login.casefold()
@@ -92,8 +124,9 @@ def invitation_status(config: GitHubReviewerConfig, pr: PullRequestRef, login: s
         return "ineligible"
     if any(person["login"].casefold() == user for person in current["requested_reviewers"]):
         return "already_involved"
-    if not send:
+    if not request.send:
         return "preview"
+    verify_inline_invitation(config, pr, request, own_login)
     updated = gh_json(
         ["api", "--method", "POST", f"{pull}/requested_reviewers", "-f", f"reviewers[]={login}"], env=config.gh_env
     )

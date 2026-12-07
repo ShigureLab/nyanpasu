@@ -313,6 +313,6 @@ The reliability goal is not byte-for-byte webhook replay. The goal is to avoid m
 ### Human reviewer requests
 
 Set `human_review` in a repository's reviewer settings to `preview` (default), `request`, or `off`.
-Preview keeps the candidate, question and evidence in the private review plan. Request mode publishes the reason
-on the existing dashboard and uses GitHub's review request endpoint when publishing is enabled. A request
-asks a person about a changed file and does not alter merge requirements.
+Preview keeps the invitation in the private review plan. In request mode the reviewer asks one question in the
+relevant inline thread or on the changed line. The reason and the link to the person's earlier contribution
+are folded under “为什么找你”. Once the comment is published, the tool verifies it and requests review on GitHub.
