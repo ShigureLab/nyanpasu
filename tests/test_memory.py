@@ -15,6 +15,7 @@ from nyanpasu_memory.store import (
     MemoryDenied,
     MemoryNotFound,
     MemoryService,
+    Participation,
     SummaryTooLarge,
     summary_block,
     validate_summary_block,
@@ -1021,3 +1022,26 @@ def test_invalid_source_context_metadata_never_publishes(service, overrides):
     with pytest.raises(ValueError):
         checkpoint(service, **overrides)
     assert service.list_sources(PUBLIC) == []
+
+
+def test_participants_follow_published_evidence_and_audience(tmp_path):
+    memory = MemoryService(tmp_path)
+    point = Participation(
+        "org/repo",
+        "Ada",
+        "inline comment",
+        "compiler/pass.py",
+        "Bind shape before lowering.",
+        "2026-10-04T12:00:00Z",
+        "https://github.com/org/repo/pull/1#discussion_r42",
+    )
+    memory.record_participation(ALICE, "test-context", [point])
+    memory.record_participation(
+        ALICE, "test-context", [point, replace(point, detail="obsolete", observed_at="2025-01-01T00:00:00Z")]
+    )
+    checkpoint(memory, ALICE)
+    assert not memory.find_participants(ALICE, "org/repo", "obsolete")
+    assert not memory.find_participants(BOB, "org/repo", "shape")
+    assert not memory.find_participants(ALICE, "other/repo", "shape")
+    (match,) = memory.find_participants(ALICE, "org/Repo", "shape")
+    assert (match["actor"], match["url"], match["path"]) == (point.actor, point.url, point.path)

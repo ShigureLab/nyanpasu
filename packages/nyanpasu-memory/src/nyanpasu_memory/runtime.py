@@ -42,6 +42,7 @@ from nyanpasu_memory.store import (
     MemoryAccess,
     MemoryConflict,
     MemoryService,
+    Participation,
     SummaryTooLarge,
     validate_summary_block,
 )
@@ -71,6 +72,12 @@ class MemorySearch(BaseModel):
     limit: int | None = Field(
         default=None, gt=0, description="Defaults to and is capped by the configured search maximum."
     )
+
+
+class ParticipantSearch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    repository: str = Field(min_length=1, max_length=256)
+    query: str = Field(min_length=1, max_length=8192)
 
 
 class MemoryRead(BaseModel):
@@ -437,7 +444,11 @@ class MemoryPlugin:
         provider = self._memory_policy(source).evidence_provider
         if include_plugin_evidence and provider is not None:
             result = await to_thread.run_sync(self.host.store.task_run, source.task_id)
-            evidence.extend(await provider(source, result.updated_at))
+            records = await provider(source, result.updated_at)
+            points = [Participation(**record["participation"]) for record in records if "participation" in record]
+            if points:
+                await to_thread.run_sync(self.memory.record_participation, source.memory, source.context_key, points)
+            evidence.extend(records)
         return evidence_chunks(source.task_id, source.prompt, evidence)
 
     async def prepare_task(self, task: AgentTask) -> AgentTask:
@@ -745,6 +756,13 @@ class MemoryPlugin:
                 self._memory_available,
             ),
             ToolSpec(
+                "memory.participants",
+                "Find accounts that contributed on a topic in this repository. Check the cited review and current scope.",
+                ParticipantSearch,
+                self._participants,
+                self._memory_available,
+            ),
+            ToolSpec(
                 "memory.describe",
                 "Describe this task's authorized memory domains, topics and counts.",
                 EmptyInput,
@@ -786,6 +804,9 @@ class MemoryPlugin:
             result["sources"] = [ref for ref in source.sources if ref.startswith(("task:", "https://", "http://"))]
         result["omitted_trace_references"] = len(source.sources) - len(result["sources"])
         return result
+
+    async def _participants(self, task: AgentTask, request: ParticipantSearch) -> list[dict[str, Any]]:
+        return await to_thread.run_sync(self.memory.find_participants, task.memory, request.repository, request.query)
 
     async def _memory_describe(self, task: AgentTask, request: EmptyInput) -> dict[str, Any]:
         return await to_thread.run_sync(self.memory.describe, task.memory)
