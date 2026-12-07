@@ -10,7 +10,7 @@ If the exact label `nyanpasu: skip-review` is present, stop this turn without fu
 
 Only the parent publishes. Publish a verified actionable finding when ready, without waiting for remaining questions, children or a simplification pass; use changed diff coordinates from `review-start`. Do not submit an empty GitHub review to announce progress.
 
-Update the dashboard at meaningful milestones with checked scope, supported conclusions and remaining questions, not every child progress event. Before a long experiment or wait, save evidence in the existing plan and update the dashboard; no separate checkpoint report is required.
+Once the pinned diff is understood, lead the dashboard `summary` with what changed for each affected module or caller (before → after). If human judgment would help, point to one or two concrete questions and link the relevant lines at the reviewed commit. Refresh this overview when the behavior changes; keep progress in the stages. Before a long experiment or wait, save evidence in the existing plan and update the dashboard; no separate checkpoint report is required.
 
 ### Notification rules
 
