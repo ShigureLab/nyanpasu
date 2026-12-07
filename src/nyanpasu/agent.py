@@ -17,12 +17,12 @@ from uuid import uuid4
 
 import anyio.to_thread as to_thread
 from loguru import logger
+from pydantic import Field, create_model
 
 from nyanpasu.backends import Backends
 from nyanpasu.codex import CodexAppServerBackend, CodexTaskContext, CodexTurnError
 from nyanpasu.git_ops import WorktreeManager
 from nyanpasu.memory import (
-    SOURCE_BODY_MAX_CHARS,
     MemoryAccess,
     MemoryConflict,
     MemoryDenied,
@@ -105,7 +105,12 @@ class AgentService:
         self.store = store or StateStore(config.db_path)
         self.worktrees = worktrees or WorktreeManager(config)
         self.backends = backends or Backends(config)
-        self.memory = MemoryService(config.state_dir / "memory")
+        self.memory = MemoryService(config.memory_dir, source_body_max_chars=config.memory.source_body_max_chars)
+        self._source_summary_output = create_model(
+            "SourceSummaryOutput",
+            __base__=SourceSummaryOutput,
+            body=(str, Field(max_length=config.memory.source_body_max_chars)),
+        )
         self.control = TaskControl(self)
         self._semaphore = asyncio.Semaphore(config.runtime.concurrency)
         self._subtask_limits: dict[str, asyncio.Semaphore] = {}
@@ -986,7 +991,8 @@ class AgentService:
         if rebuild_id is None:
             return self.memory
         return MemoryService(
-            self.config.state_dir / "memory-rebuilds" / hashlib.sha256(rebuild_id.encode()).hexdigest()
+            self.config.state_dir / "memory-rebuilds" / hashlib.sha256(rebuild_id.encode()).hexdigest(),
+            source_body_max_chars=self.config.memory.source_body_max_chars,
         )
 
     async def _publish_memory_rebuild(self, task: AgentTask) -> None:
@@ -1395,20 +1401,26 @@ class AgentService:
         digest = digests[last.task_id]
         if source.task_id == task.metadata["memory_source_task_id"] and digest != task.metadata["memory_input_digest"]:
             raise MemoryConflict("source evidence changed before extraction")
+        memory = self._memory_service(task)
         published = await to_thread.run_sync(
-            self._memory_service(task).published_source_state,
+            memory.published_source_state,
             task.memory,
             source.context_key,
             source.context_generation,
         )
-        compacting = published is not None and len(published.body) > SOURCE_BODY_MAX_CHARS
-        chunks = (retained_account_chunks(published) if compacting else []) + evidence
         same_input = (
             checkpoint is not None
             and not checkpoint.complete
             and checkpoint.task_id == source.task_id
             and checkpoint.input_digest == digest
         )
+        body_max_chars = self.config.memory.source_body_max_chars
+        if same_input and checkpoint.compacting is not None:
+            compacting = checkpoint.compacting
+        else:
+            # Legacy drafts use the original limit to interpret their chunk cursor.
+            compacting = published is not None and len(published.body) > (16_000 if same_input else body_max_chars)
+        chunks = (retained_account_chunks(published) if compacting and published is not None else []) + evidence
         cursor = checkpoint.cursor if same_input else 0
         previous = checkpoint if same_input else None if compacting else published
         processed_sources = set(published.sources if published is not None else ())
@@ -1428,20 +1440,21 @@ class AgentService:
                     context_key=source.context_key,
                     context_generation=source.context_generation,
                     source_order=last.source_order,
+                    body_target_chars=self.config.memory.source_body_target_chars,
                     policy=last.policy,
                 ),
                 on_started=on_started,
-                output_schema=SourceSummaryOutput.model_json_schema(),
+                output_schema=self._source_summary_output.model_json_schema(),
             )
             if not await to_thread.run_sync(self.store.task_is_active, task.task_id):
                 raise asyncio.CancelledError
-            output = SourceSummaryOutput.model_validate_json(result.final_message)
+            output = self._source_summary_output.model_validate_json(result.final_message)
             processed_sources.update(
                 item["reference"] for chunk in chunks[cursor:end] for item in chunk if item["kind"] != "retained_memory"
             )
             checkpoint = await to_thread.run_sync(
                 functools.partial(
-                    self._memory_service(task).checkpoint_source,
+                    memory.checkpoint_source,
                     task.memory,
                     source.task_id,
                     context_key=source.context_key,
@@ -1451,6 +1464,7 @@ class AgentService:
                     cursor=end,
                     complete=end == len(chunks),
                     completed_task_digests=digests,
+                    compacting=compacting,
                     sources=sorted(processed_sources),
                     expected_revision=checkpoint.revision if checkpoint is not None else None,
                     **output.model_dump(),
@@ -1488,7 +1502,7 @@ class AgentService:
             for batch in extraction_batches(
                 evidence,
                 resume_task_id=checkpoint.task_id if checkpoint is not None and not checkpoint.complete else None,
-                compacting=published is not None and len(published.body) > SOURCE_BODY_MAX_CHARS,
+                compacting=published is not None and len(published.body) > self.config.memory.source_body_max_chars,
             ):
                 result, checkpoint = await self._extract_memory_batch(task, batch, checkpoint, backend, cwd, on_started)
             assert checkpoint is not None

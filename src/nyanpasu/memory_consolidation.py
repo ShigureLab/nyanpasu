@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
-from nyanpasu.memory import SOURCE_BODY_MAX_CHARS, SUMMARY_MAX_BYTES, MemorySnapshot, MemorySource
+from nyanpasu.memory import SUMMARY_MAX_BYTES, MemorySnapshot, MemorySource
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator, Sequence
@@ -119,7 +119,7 @@ class SourceSummaryOutput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
     title: str = Field(min_length=1, max_length=512)
-    body: str = Field(max_length=SOURCE_BODY_MAX_CHARS)
+    body: str
     topics: list[Topic] = Field(max_length=32)
 
     @field_validator("title", "body")
@@ -251,6 +251,7 @@ def extraction_prompt(
     context_key: str,
     context_generation: int,
     source_order: float,
+    body_target_chars: int,
     policy: MemoryPolicy = DEFAULT_MEMORY_POLICY,
 ) -> str:
     account = (
@@ -284,7 +285,7 @@ identify their original scope and chronology; preserve attribution and apply lat
 Preserve earlier applicable knowledge when the new task adds nothing useful.
 Use source_order and the account's latest_evidence_order to distinguish when evidence occurred from when it was extracted:
 late extraction of an older task must not undo a later verified correction.
-Retained_memory chunks are existing memory being compacted after an upgrade, not
+Retained_memory chunks are existing memory being compacted to fit the source body limit, not
 new independent evidence. Preserve their useful content and qualifications.
 
 Apply this task type's retention policy to both the old account and new evidence:
@@ -308,7 +309,7 @@ When new evidence adds no substantive knowledge, preserve useful earlier content
 adding a status paragraph. Remove low-value content already present in the old account.
 Return empty body and topics if nothing useful remains; do not invent a lesson to fill space.
 
-Use a concise title and a Markdown body of at most {SOURCE_BODY_MAX_CHARS} characters. Topics are
+Use a concise title and aim for a Markdown body of at most {body_target_chars} characters. Topics are
 retrieval labels. Return only title, body, and topics; the service records input
 provenance separately. Do not invent identifiers, broaden the audience, or copy secrets.
 An empty body is valid when nothing merits retention. Intermediate accounts are

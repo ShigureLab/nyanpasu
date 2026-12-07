@@ -7,6 +7,7 @@ import json
 from dataclasses import asdict
 
 import pytest
+from jsonschema import Draft202012Validator
 
 from nyanpasu.memory import SUMMARY_MAX_BYTES, MemoryAccess, MemoryDenied, MemoryNotFound, MemoryService, summary_block
 from nyanpasu.memory_consolidation import (
@@ -349,6 +350,60 @@ async def test_invalid_model_output_never_commits_a_source(tmp_path, response):
         assert agent.store.task_status("source") == "completed"
         assert agent.memory.source_state(PUBLIC, "source") is None
         assert agent.store.task_status(f"{SOURCE_EXTRACTION_ID}:summary") is None
+    finally:
+        await agent.shutdown()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "configured, expected_limit, expected_target, fresh",
+    [
+        ({}, 16_000, 12_000, False),
+        ({"source_body_max_chars": 1200}, 1200, 900, False),
+        ({"source_body_max_chars": 26_000, "source_body_target_chars": 18_000}, 26_000, 18_000, True),
+    ],
+)
+async def test_extraction_accepts_bodies_above_the_prompt_target_within_the_hard_limit(
+    tmp_path, configured, expected_limit, expected_target, fresh
+):
+    config = config_for(tmp_path, consolidate=True)
+    if configured:
+        settings = config.model_dump()
+        settings["memory"].pop("source_body_target_chars", None)
+        settings["memory"].update(configured)
+        config = type(config).model_validate(settings)
+    body = "源" * expected_limit
+
+    class SchemaValidatingModel(MemoryModel):
+        async def run_turn(self, *, output_schema=None, **kwargs):
+            assert output_schema is not None
+            result = await super().run_turn(output_schema=output_schema, **kwargs)
+            if "topics" in output_schema["properties"]:
+                assert f"aim for a Markdown body of at most {expected_target} characters" in kwargs["prompt"]
+                validator = Draft202012Validator(output_schema)
+                payload = json.loads(result.final_message)
+                validator.validate(payload)
+                assert not validator.is_valid({**payload, "body": "源" * (expected_limit + 1)})
+            return result
+
+    model = SchemaValidatingModel()
+    model.responses[1] = json.dumps({"title": "Long account", "body": body, "topics": []})
+    agent = make_agent(config, cheap=model, source=MemorySessionSource([turn("turn-1")]))
+    try:
+        await agent.run_now(task("source"))
+        await agent.sweep_memory()
+        result = await agent.wait_for_memory(SOURCE_EXTRACTION_ID)
+        assert result.status is TaskStatus.COMPLETED, result.error
+        assert [source.body for source in agent.memory.list_sources(PUBLIC)] == [body]
+        if fresh:
+            rebuilt_body = "新" * expected_limit
+            model.responses[3] = json.dumps({"title": "Rebuilt account", "body": rebuilt_body, "topics": []})
+            retry = await agent.rebuild_memory("source", fresh=True)
+            result = await agent.wait_for_memory(retry.task_id)
+            assert result.status is TaskStatus.COMPLETED, result.error
+            assert [source.body for source in agent.memory.list_sources(PUBLIC)] == [rebuilt_body]
+        with pytest.raises(ValueError, match=str(expected_limit)):
+            publish_source(agent.memory, PUBLIC, "outside-limit", body="源" * (expected_limit + 1))
     finally:
         await agent.shutdown()
 
@@ -800,13 +855,12 @@ async def test_extraction_reads_only_bound_turns_across_backend_handoffs(tmp_pat
 
 
 @pytest.mark.anyio
-async def test_migrated_account_is_compacted_in_bounded_chunks_before_new_evidence(tmp_path):
+@pytest.mark.parametrize("raise_limit_on_retry", [False, True])
+async def test_migrated_account_is_compacted_in_bounded_chunks_before_new_evidence(tmp_path, raise_limit_on_retry):
+    config = config_for(tmp_path, consolidate=True)
     model = MemoryModel()
-    agent = make_agent(
-        config_for(tmp_path, consolidate=True),
-        cheap=model,
-        source=MemorySessionSource([turn("turn-1", tool("proof", "verified result"))]),
-    )
+    native = MemorySessionSource([turn("turn-1", tool("proof", "verified result"))])
+    agent = make_agent(config, cheap=model, source=native)
     prior = [
         publish_source(
             agent.memory,
@@ -826,9 +880,24 @@ async def test_migrated_account_is_compacted_in_bounded_chunks_before_new_eviden
     unrelated = publish_source(agent.memory, ALICE, "another-context", body="PRIVATE UNRELATED CONTEXT")
     next_generation = publish_source(agent.memory, ALICE, "new-generation", context_key="source", context_generation=2)
     try:
+        if raise_limit_on_retry:
+            model.fail_at.add(2)
         await agent.run_now(task("source", memory=ALICE))
         await agent.sweep_memory()
-        assert (await agent.wait_for_memory(SOURCE_EXTRACTION_ID)).status is TaskStatus.COMPLETED
+        result = await agent.wait_for_memory(SOURCE_EXTRACTION_ID)
+        if raise_limit_on_retry:
+            assert result.status is TaskStatus.FAILED
+            assert agent.memory.read(ALICE, merged.id) == merged
+            await agent.shutdown()
+            settings = config.model_dump()
+            settings["memory"]["source_body_max_chars"] = 100_000
+            model.fail_at.clear()
+            failed_event = model.events.pop()
+            agent = make_agent(type(config).model_validate(settings), cheap=model, source=native)
+            retry = await agent.rebuild_memory("source")
+            result = await agent.wait_for_memory(retry.task_id)
+            assert model.events[1][1]["evidence"] == failed_event[1]["evidence"]
+        assert result.status is TaskStatus.COMPLETED, result.error
         extractions = [material for kind, material in model.events if kind == "extraction"]
         retained = [
             item for material in extractions for item in material["evidence"] if item["kind"] == "retained_memory"
@@ -857,7 +926,7 @@ async def test_migrated_account_is_compacted_in_bounded_chunks_before_new_eviden
         assert set(snapshot.summary.sources) == set(seen)
         assert all(original.body in merged.body for original in prior)
         assert snapshot.sources[0].id == merged.id
-        assert len(snapshot.sources[0].body) <= 16_000
+        assert len(snapshot.sources[0].body) <= agent.config.memory.source_body_max_chars
         assert set(merged.sources) <= set(snapshot.sources[0].sources)
     finally:
         await agent.shutdown()

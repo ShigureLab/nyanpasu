@@ -148,6 +148,8 @@ consolidate = true
 sweep_interval_seconds = 60
 idle_after_seconds = 300 # Batch completed contributions after the context is idle.
 max_results_per_search = 10 # Default and maximum result count (1-100).
+source_body_max_chars = 16000 # Hard limit for the extraction schema and stored account.
+source_body_target_chars = 12000 # Prompt target. Defaults to 75% of the hard limit when omitted.
 # Memory is stored below NYANPASU_HOME/memory and shared across backend drivers.
 # Native Codex and Claude auto-memory is disabled only for Nyanpasu subprocesses.
 
