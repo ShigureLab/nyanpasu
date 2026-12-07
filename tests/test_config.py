@@ -31,6 +31,18 @@ def test_memory_producer_rejects_invalid_intervals(options):
         MemoryConfig.model_validate(options)
 
 
+@pytest.mark.parametrize("field", ["source_body_max_chars", "source_body_target_chars"])
+@pytest.mark.parametrize("value", [0, -1, True, 1.5])
+def test_memory_source_body_sizes_must_be_positive_integers(field, value):
+    with pytest.raises(ValueError, match=field):
+        MemoryConfig.model_validate({field: value})
+
+
+def test_memory_source_body_target_cannot_exceed_the_hard_limit():
+    with pytest.raises(ValueError, match="source_body_target_chars must not exceed source_body_max_chars"):
+        MemoryConfig(source_body_max_chars=100, source_body_target_chars=101)
+
+
 def test_example_configuration_loads_and_routes_both_memory_stages(tmp_path, monkeypatch):
     monkeypatch.setenv("NYANPASU_HOME", str(tmp_path))
     example = Path(__file__).parents[1] / "examples" / "config.toml"
@@ -39,6 +51,8 @@ def test_example_configuration_loads_and_routes_both_memory_stages(tmp_path, mon
     config = load_config()
 
     assert config.memory.max_results_per_search == 10
+    assert config.memory.source_body_max_chars == 16_000
+    assert config.memory.source_body_target_chars == 12_000
     for kind, model in (("memory_extraction", "gpt-6-luna"), ("memory_consolidation", "gpt-6.1-terra")):
         target = config.resolve_execution(kind)
         assert (target.backend, target.model, target.reasoning, target.turn_timeout_seconds) == (

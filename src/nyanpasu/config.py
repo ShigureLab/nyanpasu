@@ -9,6 +9,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
+from nyanpasu.memory import SOURCE_BODY_MAX_CHARS
 from nyanpasu.targets import ExecutionOverride, ExecutionTarget
 
 DEFAULT_HOME = Path("~/.nyanpasu")
@@ -182,6 +183,16 @@ class MemoryConfig(BaseModel):
     sweep_interval_seconds: float = Field(default=60, gt=0, allow_inf_nan=False)
     idle_after_seconds: float = Field(default=300, ge=0, allow_inf_nan=False)
     max_results_per_search: int = Field(default=10, ge=1, le=100)
+    source_body_max_chars: int = Field(default=SOURCE_BODY_MAX_CHARS, gt=0, strict=True)
+    source_body_target_chars: int = Field(
+        default_factory=lambda data: max(1, data["source_body_max_chars"] * 3 // 4), gt=0, strict=True
+    )
+
+    @model_validator(mode="after")
+    def _source_body_budget(self) -> MemoryConfig:
+        if self.source_body_target_chars > self.source_body_max_chars:
+            raise ValueError("source_body_target_chars must not exceed source_body_max_chars")
+        return self
 
 
 class ServerConfig(BaseModel):

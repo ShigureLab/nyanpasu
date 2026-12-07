@@ -656,7 +656,7 @@ def test_concurrent_same_source_writers_only_publish_one_result(service):
 def test_source_character_budget_and_summary_byte_budget_reject_oversized_output(service):
     source = checkpoint(service, body="源" * SOURCE_BODY_MAX_CHARS)
     assert len(source.body.encode()) > SOURCE_BODY_MAX_CHARS
-    with pytest.raises(ValueError, match="16000"):
+    with pytest.raises(ValueError, match=str(SOURCE_BODY_MAX_CHARS)):
         checkpoint(service, task_id="too-large", body="源" * (SOURCE_BODY_MAX_CHARS + 1))
     with pytest.raises(ValueError, match="1024"):
         summarize(service, body="导" * (SUMMARY_MAX_BYTES + 1))
