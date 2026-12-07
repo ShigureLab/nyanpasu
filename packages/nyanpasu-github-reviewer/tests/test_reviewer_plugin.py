@@ -7,12 +7,12 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from nyanpasu_memory.context import build_memory_context
+from nyanpasu_memory.store import MemorySummary
 from test_github_events import issue_comment_payload, pr_payload, pull_request_review_payload, review_comment_payload
 
 from nyanpasu.config import CodexBackendConfig, ModelSettings, NyanpasuConfig
 from nyanpasu.control_tools import EmptyInput
-from nyanpasu.memory import MemorySummary
-from nyanpasu.memory_context import build_memory_context
 from nyanpasu.models import AgentContext, AgentTask, TaskAction
 from nyanpasu.store import StateStore
 from nyanpasu_github_reviewer.events import parse_github_event

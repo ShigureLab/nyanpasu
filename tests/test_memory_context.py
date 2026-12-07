@@ -6,9 +6,9 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
+from nyanpasu_memory.context import MEMORY_CONTEXT_MAX_BYTES, build_memory_context
+from nyanpasu_memory.store import MemoryAccess, MemorySummary, summary_block, validate_summary_block
 
-from nyanpasu.memory import MemoryAccess, MemorySummary, summary_block, validate_summary_block
-from nyanpasu.memory_context import MEMORY_CONTEXT_MAX_BYTES, build_memory_context
 from nyanpasu.models import AgentTask, TaskAction
 
 

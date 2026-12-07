@@ -5,10 +5,10 @@ from typing import Any
 import pytest
 from fastapi import APIRouter
 from httpx import ASGITransport, AsyncClient
+from nyanpasu_memory.store import MemoryAccess
 from pydantic import SecretStr
 
 from nyanpasu.config import MemoryConfig, NyanpasuConfig, ServerConfig
-from nyanpasu.memory import MemoryAccess
 from nyanpasu.models import AgentContext, AgentTask, SubtaskRequest, TaskAction, TaskRunResult, TaskStatus
 from nyanpasu.plugins import PluginRegistry
 from nyanpasu.store import StateStore

@@ -35,8 +35,10 @@ def test_rebuild_command_retries_summary_and_reports_publication_result(tmp_path
         )
     )
     checkpoint = publish_source(agent.memory, PUBLIC, source.task_id)
-    extraction = agent._memory_task(source.task_id, "public", task_id="memory:extraction", kind="memory_extraction")
-    failed = agent._memory_followup(extraction)
+    extraction = agent.memory_plugin._memory_task(
+        source.task_id, "public", task_id="memory:extraction", kind="memory_extraction"
+    )
+    failed = agent.memory_plugin.followup(extraction)
     assert failed is not None
     agent.store.record_task(failed)
     agent.store.mark_task_running(failed.task_id, None)

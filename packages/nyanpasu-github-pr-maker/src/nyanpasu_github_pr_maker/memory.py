@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from nyanpasu.memory_consolidation import MemoryPolicy
+from nyanpasu_memory.consolidation import MemoryPolicy
 
 PR_MAKER_MEMORY_POLICY = MemoryPolicy(
     extraction="""Retain human requirements and acceptance conditions, implemented behavior and

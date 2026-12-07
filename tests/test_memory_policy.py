@@ -4,8 +4,8 @@ import json
 from typing import TYPE_CHECKING
 
 import pytest
+from nyanpasu_memory.consolidation import DEFAULT_MEMORY_POLICY, MemoryPolicy
 
-from nyanpasu.memory_consolidation import DEFAULT_MEMORY_POLICY, MemoryPolicy
 from nyanpasu.models import TaskStatus
 from nyanpasu.plugins import PluginManager, PluginRegistry
 from nyanpasu.web import WebPluginRuntime
@@ -50,7 +50,7 @@ async def test_plugin_policy_routes_extraction_and_summary_without_starting_plug
         # Verify actual backend inputs at both stages, rather than a helper's rendered text.
         assert "SPECIAL EXTRACTION POLICY" in model.prompts[0]
         assert "SPECIAL SUMMARY POLICY" in model.prompts[1]
-        assert agent._memory_policy(agent.store.task_request("second")) == DEFAULT_MEMORY_POLICY
+        assert agent.memory_plugin._memory_policy(agent.store.task_request("second")) == DEFAULT_MEMORY_POLICY
     finally:
         await agent.shutdown()
 
@@ -132,7 +132,7 @@ async def test_fresh_rebuild_replays_original_tasks_and_publishes_only_complete_
             assert all(f"VERIFIED_LESSON_{index}" in current.body for index in [1, 2])
             assert summary is not None and not summary.stale and summary != previous_summary
             # Publishing again after a crash at the database completion boundary is idempotent.
-            await agent._publish_memory_rebuild(agent.store.task_request(outcome.task_id))
+            await agent.memory_plugin._publish_memory_rebuild(agent.store.task_request(outcome.task_id))
     finally:
         await agent.shutdown()
 

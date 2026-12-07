@@ -5,9 +5,9 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
 
+from nyanpasu_memory.store import MemoryAccess
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
 
-from nyanpasu.memory import MemoryAccess
 from nyanpasu.targets import ExecutionOverride, ExecutionTarget
 
 

@@ -10,10 +10,10 @@ from nyanpasu.models import AgentContext, AgentTask, SubtaskRequest, TaskRunResu
 
 if TYPE_CHECKING:
     from fastapi import APIRouter
+    from nyanpasu_memory.consolidation import MemoryPolicy
 
     from nyanpasu.config import NyanpasuConfig
     from nyanpasu.control_tools import ToolSpec
-    from nyanpasu.memory_consolidation import MemoryPolicy
 
 PostProcessHook = Callable[[AgentTask, TaskRunResult], Awaitable[None]]
 SubtaskPreparer = Callable[[AgentTask, SubtaskRequest], Awaitable[SubtaskRequest]]

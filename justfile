@@ -13,7 +13,7 @@ fmt:
   pnpm exec prettier --write '**/*.md'
 
 lint:
-  uv run ty check --error-on-warning src/nyanpasu packages/nyanpasu-github-reviewer/src tests packages/nyanpasu-github-reviewer/tests
+  uv run ty check --error-on-warning src/nyanpasu packages/nyanpasu-memory/src packages/nyanpasu-github-reviewer/src tests packages/nyanpasu-github-reviewer/tests
   uv run ruff check .
 
 fmt-docs:
@@ -22,6 +22,7 @@ fmt-docs:
 build:
   pnpm run build
   uv build
+  uv build --package nyanpasu-memory
 
 release:
   @echo 'Tagging v{{VERSION}}...'

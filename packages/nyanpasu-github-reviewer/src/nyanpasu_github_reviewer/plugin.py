@@ -14,11 +14,11 @@ from nyanpasu_github.gh import GitHubCommandError, GitHubSignatureError, gh_json
 from nyanpasu_github.instructions import instruction_documents_for_repo
 from nyanpasu_github.models import GitHubIntegrationConfig, github_integration_from_config
 from nyanpasu_github.workspace import pull_request_workspace_ref
+from nyanpasu_memory.consolidation import MemoryPolicy
+from nyanpasu_memory.store import MemoryAccess
 
 from nyanpasu.control_tools import EmptyInput, ToolSpec
 from nyanpasu.git_ops import safe_slug
-from nyanpasu.memory import MemoryAccess
-from nyanpasu.memory_consolidation import MemoryPolicy
 from nyanpasu.models import AgentContext, AgentTask, SubtaskRequest, TaskAction, TaskStatus, WorkspaceRef
 from nyanpasu.store import StateStore
 from nyanpasu_github_reviewer.base_refresh import is_base_refresh

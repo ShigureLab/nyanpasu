@@ -4,12 +4,12 @@ import asyncio
 from typing import TYPE_CHECKING
 
 import pytest
+from nyanpasu_memory.store import MemoryAccess
 
 from nyanpasu.agent import AgentService
 from nyanpasu.backends import Backend, Backends
 from nyanpasu.config import NyanpasuConfig
 from nyanpasu.git_ops import WorktreeManager
-from nyanpasu.memory import MemoryAccess
 from nyanpasu.models import AgentTask, TaskAction, TaskStatus
 from tests.session_source import MemorySessionSource
 from tests.test_agent import FakeCodex

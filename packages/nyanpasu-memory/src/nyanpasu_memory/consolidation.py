@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
-from nyanpasu.memory import SUMMARY_MAX_BYTES, MemorySnapshot, MemorySource
+from nyanpasu_memory.store import SUMMARY_MAX_BYTES, MemorySnapshot, MemorySource
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator, Sequence

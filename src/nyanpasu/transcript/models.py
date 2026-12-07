@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+from nyanpasu_memory.store import MemorySource, MemorySummary
 from pydantic import BaseModel, ConfigDict, Field, computed_field
 
-from nyanpasu.memory import MemorySource, MemorySummary
 from nyanpasu.targets import ExecutionTarget
 
 

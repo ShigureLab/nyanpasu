@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from nyanpasu_memory.store import MemoryAccess, MemoryService
 from pydantic import SecretStr
 
 from nyanpasu.config import NyanpasuConfig, ServerConfig
-from nyanpasu.memory import MemoryAccess, MemoryService
 from nyanpasu.models import AgentTask, TaskAction, WorkspaceRef
 from nyanpasu.plugins import PluginRegistry
 from nyanpasu.store import StateStore

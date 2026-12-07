@@ -5,8 +5,8 @@ import hashlib
 import json
 
 import pytest
+from nyanpasu_memory.consolidation import BLOCK_LIMIT, input_digest
 
-from nyanpasu.memory_consolidation import BLOCK_LIMIT, input_digest
 from nyanpasu.models import TaskStatus
 from tests.session_source import MemorySessionSource, tool, turn
 from tests.test_agent import FakeCodex
@@ -241,7 +241,7 @@ async def test_changed_task_draft_revokes_old_receipt_and_rebuilds_new_evidence(
             )
         ]
         source = agent.store.task_request("source")
-        chunks = await agent._source_chunks(source)
+        chunks = await agent.memory_plugin._source_chunks(source)
         assert len(chunks) > 1
         digest = input_digest(chunks)
         assert digest != original.input_digest

@@ -12,6 +12,7 @@ members = [
     "nyanpasu-github",
     "nyanpasu-github-pr-maker",
     "nyanpasu-github-reviewer",
+    "nyanpasu-memory",
 ]
 
 [[package]]
@@ -482,6 +483,7 @@ dependencies = [
     { name = "backports-zstd", marker = "python_full_version < '3.14'" },
     { name = "fastapi" },
     { name = "loguru" },
+    { name = "nyanpasu-memory" },
     { name = "psutil" },
     { name = "pydantic", version = "2.13.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.15'" },
     { name = "pydantic", version = "2.14.0b2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.15'" },
@@ -509,6 +511,7 @@ requires-dist = [
     { name = "backports-zstd", marker = "python_full_version < '3.14'", specifier = ">=1.8.0" },
     { name = "fastapi", specifier = ">=0.125.0" },
     { name = "loguru", specifier = ">=0.7.3" },
+    { name = "nyanpasu-memory", editable = "packages/nyanpasu-memory" },
     { name = "psutil", specifier = ">=7.2.0" },
     { name = "pydantic", specifier = ">=2.12.0" },
     { name = "pydantic", marker = "python_full_version >= '3.15'", specifier = ">=2.14.0b2" },
@@ -594,6 +597,26 @@ requires-dist = [
     { name = "nyanpasu-github", editable = "packages/nyanpasu-github" },
     { name = "pydantic", specifier = ">=2.12.0" },
     { name = "typer", specifier = ">=0.20.0" },
+]
+
+[[package]]
+name = "nyanpasu-memory"
+version = "0.1.0"
+source = { editable = "packages/nyanpasu-memory" }
+dependencies = [
+    { name = "anyio" },
+    { name = "fastapi" },
+    { name = "loguru" },
+    { name = "pydantic", version = "2.13.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.15'" },
+    { name = "pydantic", version = "2.14.0b2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.15'" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "anyio", specifier = ">=4.12.0" },
+    { name = "fastapi", specifier = ">=0.125.0" },
+    { name = "loguru", specifier = ">=0.7.3" },
+    { name = "pydantic", specifier = ">=2.12.0" },
 ]
 
 [[package]]
