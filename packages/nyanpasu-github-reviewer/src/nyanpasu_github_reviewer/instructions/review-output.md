@@ -13,7 +13,7 @@ Only the parent publishes. Publish a verified actionable finding when ready, wit
 Once the pinned diff is understood, summarize what changed for the affected modules or callers in `summary`. Use `review_focus` to show readers where to look, including on an approved PR. Link the relevant lines at the reviewed commit.
 
 - `interfaces`: List each added, changed or removed public interface by name. Match the project's audience (e.g. CLI options, environment variables, exported functions, HTTP endpoints or file formats). Give the old and new usage or behavior and the effect on callers, including changed defaults or required migration. Use an empty list when you have verified there are no interface changes.
-- `architecture`: For each major structural change, trace a representative path before and after. Name the modules, who calls whom or passes what data, which responsibility moved, and what to verify at that boundary.
+- `architecture`: For major structural changes, trace the call or data path before and after. Prefer a compact Mermaid diagram in `architecture_diagram` (source only), with named modules and labeled arrows. In the text, explain what moved and what to check at that boundary. Use text alone when one sentence shows the relationship more clearly.
 - `other`: Include other material concerns specific to this PR, such as data migration or a failure path. For a small change, the relevant behavior or check is enough.
 
 Omit `architecture` and `other` when inapplicable. Keep the focus current across revisions and use the stages for progress. Before a long experiment or wait, save evidence in the plan and update the dashboard.

@@ -37,8 +37,10 @@
           "description": "One entry per changed user-facing interface. An empty list means the reviewed change preserves the public interfaces."
         },
         "architecture": { "$ref": "#/$defs/focusItems", "minItems": 1 },
+        "architecture_diagram": { "type": "string", "pattern": "\\S" },
         "other": { "$ref": "#/$defs/focusItems", "minItems": 1 }
       },
+      "dependentRequired": { "architecture_diagram": ["architecture"] },
       "anyOf": [
         { "properties": { "interfaces": { "minItems": 1 } } },
         { "required": ["architecture"] },

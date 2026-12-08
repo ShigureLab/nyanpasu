@@ -96,6 +96,7 @@ def test_review_focus_is_visible_between_summary_and_stages(report: dict) -> Non
     architecture = report["review_focus"]["architecture"][0]
     section = f"### 审查重点\n\n#### 用户接口\n\n{interfaces}\n\n#### 架构与模块关系\n\n- {architecture}"
     assert output.index(report["summary"]) < output.index(section) < output.index("<th>审查阶段</th>")
+    assert "```mermaid" not in output
     assert "#### 其他重点" not in output
 
     report.pop("review_focus")
@@ -105,6 +106,18 @@ def test_review_focus_is_visible_between_summary_and_stages(report: dict) -> Non
     report["stages"]["general"]["status"] = "running"
     validator.validate(report)
     assert "### 审查重点" not in render(report)[0]
+
+
+def test_architecture_diagram_renders_above_its_review_notes(report: dict) -> None:
+    validator = Draft202012Validator(json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
+    focus = report["review_focus"]
+    validator.validate(report)
+    output, _ = render(report)
+    assert f"#### 架构与模块关系\n\n```mermaid\n{focus['architecture_diagram']}\n```\n\n- " in output
+
+    del focus["architecture"]
+    with pytest.raises(ValidationError, match="architecture"):
+        validator.validate(report)
 
 
 def test_internal_change_keeps_its_focus_without_inventing_an_interface_or_architecture_change(report: dict) -> None:
