@@ -27,6 +27,26 @@
       }
     },
     "summary": { "type": "string", "minLength": 1 },
+    "review_focus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["interfaces"],
+      "properties": {
+        "interfaces": {
+          "$ref": "#/$defs/focusItems",
+          "description": "One entry per changed user-facing interface. An empty list means the reviewed change preserves the public interfaces."
+        },
+        "architecture": { "$ref": "#/$defs/focusItems", "minItems": 1 },
+        "architecture_diagram": { "type": "string", "pattern": "\\S" },
+        "other": { "$ref": "#/$defs/focusItems", "minItems": 1 }
+      },
+      "dependentRequired": { "architecture_diagram": ["architecture"] },
+      "anyOf": [
+        { "properties": { "interfaces": { "minItems": 1 } } },
+        { "required": ["architecture"] },
+        { "required": ["other"] }
+      ]
+    },
     "stages": {
       "type": "object",
       "additionalProperties": false,
@@ -137,6 +157,7 @@
       "then": {
         "properties": {
           "findings": { "maxProperties": 0 },
+          "review_focus": false,
           "scope": false,
           "simplification": false,
           "pr_comparison": false,
@@ -164,7 +185,7 @@
     {
       "if": { "properties": { "status": { "const": "preliminary" } } },
       "then": {
-        "required": ["stages"],
+        "required": ["review_focus"],
         "properties": {
           "stages": {
             "properties": {
@@ -180,6 +201,7 @@
         "properties": { "status": { "enum": ["approved", "comment", "changes_requested"] } }
       },
       "then": {
+        "required": ["review_focus"],
         "properties": {
           "stages": {
             "properties": {
@@ -222,6 +244,10 @@
     }
   ],
   "$defs": {
+    "focusItems": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "\\S" }
+    },
     "ciFailure": {
       "type": "object",
       "additionalProperties": false,

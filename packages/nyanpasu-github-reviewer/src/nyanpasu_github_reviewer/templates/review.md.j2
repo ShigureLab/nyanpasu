@@ -13,6 +13,23 @@
 
 {{ data.summary | md_body }}
 
+{% if data.review_focus is defined -%}
+### 审查重点
+
+{% for key, label in [("interfaces", "用户接口"), ("architecture", "架构与模块关系"), ("other", "其他重点")] if key in data.review_focus -%}
+#### {{ label }}
+
+{% if key == "architecture" and data.review_focus.architecture_diagram is defined -%}
+{{ data.review_focus.architecture_diagram | md_codeblock("mermaid") }}
+
+{% endif -%}
+{% for point in data.review_focus[key] -%}
+- {{ point | md_body }}
+{% else -%}
+用户接口无变动。
+{% endfor %}
+{% endfor -%}
+{% endif -%}
 {% if data.stages is defined -%}
 <table>
 <thead>

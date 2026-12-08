@@ -70,6 +70,7 @@ def test_completed_ci_requires_evidence_and_execution_identity(validator: Valida
 def test_ci_only_dashboard_does_not_invent_review_coverage(validator: Validator) -> None:
     report = _read("review.example.json")
     report.update(status="not_reviewed", summary="尚未进行代码审查。", findings={})
+    focus = report.pop("review_focus")
     report.pop("simplification")
     report["source"].pop("merge_base_sha")
     report["source"].pop("inventory_id")
@@ -78,6 +79,8 @@ def test_ci_only_dashboard_does_not_invent_review_coverage(validator: Validator)
     validator.validate(report)
     report.pop("ci")
     validator.validate(report)
+    with pytest.raises(ValidationError):
+        validator.validate({**report, "review_focus": focus})
 
     report["stages"]["general"]["status"] = "completed"
     with pytest.raises(ValidationError):
