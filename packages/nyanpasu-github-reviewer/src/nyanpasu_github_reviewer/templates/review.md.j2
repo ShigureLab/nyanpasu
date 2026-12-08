@@ -16,9 +16,15 @@
 {% if data.review_focus is defined -%}
 ### 审查重点
 
-{% for point in data.review_focus -%}
+{% for key, label in [("interfaces", "用户接口"), ("architecture", "架构与模块关系"), ("other", "其他重点")] if key in data.review_focus -%}
+#### {{ label }}
+
+{% for point in data.review_focus[key] -%}
 - {{ point | md_body }}
+{% else -%}
+用户接口无变动。
 {% endfor %}
+{% endfor -%}
 {% endif -%}
 {% if data.stages is defined -%}
 <table>

@@ -28,10 +28,22 @@
     },
     "summary": { "type": "string", "minLength": 1 },
     "review_focus": {
-      "type": "array",
-      "minItems": 1,
-      "maxItems": 2,
-      "items": { "type": "string", "pattern": "\\S" }
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["interfaces"],
+      "properties": {
+        "interfaces": {
+          "$ref": "#/$defs/focusItems",
+          "description": "One entry per changed user-facing interface. An empty list means the reviewed change preserves the public interfaces."
+        },
+        "architecture": { "$ref": "#/$defs/focusItems", "minItems": 1 },
+        "other": { "$ref": "#/$defs/focusItems", "minItems": 1 }
+      },
+      "anyOf": [
+        { "properties": { "interfaces": { "minItems": 1 } } },
+        { "required": ["architecture"] },
+        { "required": ["other"] }
+      ]
     },
     "stages": {
       "type": "object",
@@ -230,6 +242,10 @@
     }
   ],
   "$defs": {
+    "focusItems": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "\\S" }
+    },
     "ciFailure": {
       "type": "object",
       "additionalProperties": false,

@@ -10,7 +10,13 @@ If the exact label `nyanpasu: skip-review` is present, stop this turn without fu
 
 Only the parent publishes. Publish a verified actionable finding when ready, without waiting for remaining questions, children or a simplification pass; use changed diff coordinates from `review-start`. Do not submit an empty GitHub review to announce progress.
 
-Once the pinned diff is understood, describe what changed for each affected module or caller (before → after) in `summary`. In `review_focus`, give readers one or two concrete things to check in this PR and link the relevant lines at the reviewed commit. Include the focus even when the checks passed or no human decision is needed. Keep it current across revisions; use the stages for progress. Before a long experiment or wait, save evidence in the plan and update the dashboard.
+Once the pinned diff is understood, summarize what changed for the affected modules or callers in `summary`. Use `review_focus` to show readers where to look, including on an approved PR. Link the relevant lines at the reviewed commit.
+
+- `interfaces`: List each added, changed or removed public interface by name. Match the project's audience (e.g. CLI options, environment variables, exported functions, HTTP endpoints or file formats). Give the old and new usage or behavior and the effect on callers, including changed defaults or required migration. Use an empty list when you have verified there are no interface changes.
+- `architecture`: For each major structural change, trace a representative path before and after. Name the modules, who calls whom or passes what data, which responsibility moved, and what to verify at that boundary.
+- `other`: Include other material concerns specific to this PR, such as data migration or a failure path. For a small change, the relevant behavior or check is enough.
+
+Omit `architecture` and `other` when inapplicable. Keep the focus current across revisions and use the stages for progress. Before a long experiment or wait, save evidence in the plan and update the dashboard.
 
 ### Notification rules
 

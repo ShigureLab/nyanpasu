@@ -86,11 +86,17 @@ def test_findings_can_be_delivered_before_general_completion(report: dict) -> No
 
 def test_review_focus_is_visible_between_summary_and_stages(report: dict) -> None:
     validator = Draft202012Validator(json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
-    report["review_focus"] = ["热更新后，下一次请求读到哪个值？", "重载失败时会保留旧值吗？"]
+    report["review_focus"] = {
+        "interfaces": ["启动参数新增重载选项。", "部署环境新增重载开关。", "调用方可主动重载配置。"],
+        "architecture": ["文件监听器将变更交给配置存储；处理器读取最近一次成功解析的配置。"],
+    }
     validator.validate(report)
     output, _ = render(report)
-    section = "### 审查重点\n\n" + "\n".join(f"- {point}" for point in report["review_focus"])
+    interfaces = "\n".join(f"- {point}" for point in report["review_focus"]["interfaces"])
+    architecture = report["review_focus"]["architecture"][0]
+    section = f"### 审查重点\n\n#### 用户接口\n\n{interfaces}\n\n#### 架构与模块关系\n\n- {architecture}"
     assert output.index(report["summary"]) < output.index(section) < output.index("<th>审查阶段</th>")
+    assert "#### 其他重点" not in output
 
     report.pop("review_focus")
     with pytest.raises(ValidationError, match="review_focus"):
@@ -99,6 +105,20 @@ def test_review_focus_is_visible_between_summary_and_stages(report: dict) -> Non
     report["stages"]["general"]["status"] = "running"
     validator.validate(report)
     assert "### 审查重点" not in render(report)[0]
+
+
+def test_internal_change_keeps_its_focus_without_inventing_an_interface_or_architecture_change(report: dict) -> None:
+    validator = Draft202012Validator(json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
+    focus = {"interfaces": [], "other": ["写入失败时是否保留上一次的快照？"]}
+    report["review_focus"] = focus
+    validator.validate(report)
+    output, _ = render(report)
+    assert "#### 用户接口\n\n用户接口无变动。" in output
+    assert "#### 架构与模块关系" not in output
+    assert "#### 其他重点\n\n- 写入失败时是否保留上一次的快照？" in output
+    for incomplete in ({"interfaces": []}, {"other": focus["other"]}):
+        with pytest.raises(ValidationError):
+            validator.validate({**report, "review_focus": incomplete})
 
 
 @pytest.mark.parametrize("status", ["analyzing", "recommended", "no_action", "incomplete"])
@@ -224,7 +244,8 @@ def test_simplification_marker_requires_explicit_actionable_outcome(report: dict
     "path",
     [
         ("summary",),
-        ("review_focus", 0),
+        ("review_focus", "interfaces", 0),
+        ("review_focus", "architecture", 0),
         *(("stages", stage, "summary") for stage in ("general", "deep")),
         *(("ci", "failures", "check:12345", field) for field in ("summary", "evidence", "next_step")),
         *(("simplification", audit, "summary") for audit in ("production", "tests")),
