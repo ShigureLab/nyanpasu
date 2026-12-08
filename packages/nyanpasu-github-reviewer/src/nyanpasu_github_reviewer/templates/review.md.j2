@@ -13,6 +13,13 @@
 
 {{ data.summary | md_body }}
 
+{% if data.review_focus is defined -%}
+### 审查重点
+
+{% for point in data.review_focus -%}
+- {{ point | md_body }}
+{% endfor %}
+{% endif -%}
 {% if data.stages is defined -%}
 <table>
 <thead>

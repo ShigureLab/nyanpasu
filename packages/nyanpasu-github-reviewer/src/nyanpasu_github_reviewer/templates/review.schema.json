@@ -27,6 +27,12 @@
       }
     },
     "summary": { "type": "string", "minLength": 1 },
+    "review_focus": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 2,
+      "items": { "type": "string", "pattern": "\\S" }
+    },
     "stages": {
       "type": "object",
       "additionalProperties": false,
@@ -137,6 +143,7 @@
       "then": {
         "properties": {
           "findings": { "maxProperties": 0 },
+          "review_focus": false,
           "scope": false,
           "simplification": false,
           "pr_comparison": false,
@@ -164,7 +171,7 @@
     {
       "if": { "properties": { "status": { "const": "preliminary" } } },
       "then": {
-        "required": ["stages"],
+        "required": ["review_focus"],
         "properties": {
           "stages": {
             "properties": {
@@ -180,6 +187,7 @@
         "properties": { "status": { "enum": ["approved", "comment", "changes_requested"] } }
       },
       "then": {
+        "required": ["review_focus"],
         "properties": {
           "stages": {
             "properties": {

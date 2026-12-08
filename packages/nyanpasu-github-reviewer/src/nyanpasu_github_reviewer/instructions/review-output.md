@@ -10,7 +10,7 @@ If the exact label `nyanpasu: skip-review` is present, stop this turn without fu
 
 Only the parent publishes. Publish a verified actionable finding when ready, without waiting for remaining questions, children or a simplification pass; use changed diff coordinates from `review-start`. Do not submit an empty GitHub review to announce progress.
 
-Once the pinned diff is understood, lead the dashboard `summary` with what changed for each affected module or caller (before → after). If human judgment would help, point to one or two concrete questions and link the relevant lines at the reviewed commit. Refresh this overview when the behavior changes; keep progress in the stages. Before a long experiment or wait, save evidence in the existing plan and update the dashboard; no separate checkpoint report is required.
+Once the pinned diff is understood, describe what changed for each affected module or caller (before → after) in `summary`. In `review_focus`, give readers one or two concrete things to check in this PR and link the relevant lines at the reviewed commit. Include the focus even when the checks passed or no human decision is needed. Keep it current across revisions; use the stages for progress. Before a long experiment or wait, save evidence in the plan and update the dashboard.
 
 ### Notification rules
 
@@ -40,7 +40,7 @@ Final dashboard outcomes are `approved`, `changes_requested`, or `comment`. Use 
 
 ### Optional CI evidence
 
-The parent alone maintains the optional `ci` section. Read `ci-followup.md` for delegation and current-state verification. Only current failed checks belong here; omit `ci` entirely when no failures remain. Waiting, success, and recovery need no placeholder. CI is separate from review coverage: a CI update preserves the review `status`, `source`, `summary`, `stages`, `simplification`, `pr_comparison`, and `findings`, and never implies approval or a new code finding.
+The parent alone maintains the optional `ci` section. Read `ci-followup.md` for delegation and current-state verification. Only current failed checks belong here; omit `ci` entirely when no failures remain. Waiting, success, and recovery need no placeholder. A CI-only update changes only `ci` and preserves the code review.
 
 `ci.source.head_sha` identifies the current PR head and may differ from the last reviewed `source.head_sha`. Copy `ci.snapshot_fingerprint` from `ci-refresh`. Set `ci.status` to `analyzing`, `completed`, or `incomplete`; a failed child or unavailable evidence is incomplete, not a verified diagnosis. `ci.failures` is a nonempty object keyed by the service's stable failure IDs. Each entry includes the observed `name`, `url`, `conclusion`, `tested_sha`, and a factual `summary`; retain non-null `run_id` and `run_attempt` when supplied. Completed analysis requires public-safe `evidence` and `next_step`. If evidence is missing, use `incomplete` and explain the uncertainty or unavailable logs rather than inventing a cause. The template shows one compact table with job links, causes, evidence, and next steps; internal IDs and fingerprints remain metadata.
 

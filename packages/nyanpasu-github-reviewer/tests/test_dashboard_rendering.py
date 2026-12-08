@@ -84,6 +84,23 @@ def test_findings_can_be_delivered_before_general_completion(report: dict) -> No
     assert "✅ 已通过" not in output
 
 
+def test_review_focus_is_visible_between_summary_and_stages(report: dict) -> None:
+    validator = Draft202012Validator(json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
+    report["review_focus"] = ["热更新后，下一次请求读到哪个值？", "重载失败时会保留旧值吗？"]
+    validator.validate(report)
+    output, _ = render(report)
+    section = "### 审查重点\n\n" + "\n".join(f"- {point}" for point in report["review_focus"])
+    assert output.index(report["summary"]) < output.index(section) < output.index("<th>审查阶段</th>")
+
+    report.pop("review_focus")
+    with pytest.raises(ValidationError, match="review_focus"):
+        validator.validate(report)
+    report.update(status="reviewing")
+    report["stages"]["general"]["status"] = "running"
+    validator.validate(report)
+    assert "### 审查重点" not in render(report)[0]
+
+
 @pytest.mark.parametrize("status", ["analyzing", "recommended", "no_action", "incomplete"])
 def test_related_pr_advice_requires_concrete_choices_and_remains_nonblocking(report: dict, status: str) -> None:
     report.update(status="approved", findings={})
@@ -207,6 +224,7 @@ def test_simplification_marker_requires_explicit_actionable_outcome(report: dict
     "path",
     [
         ("summary",),
+        ("review_focus", 0),
         *(("stages", stage, "summary") for stage in ("general", "deep")),
         *(("ci", "failures", "check:12345", field) for field in ("summary", "evidence", "next_step")),
         *(("simplification", audit, "summary") for audit in ("production", "tests")),

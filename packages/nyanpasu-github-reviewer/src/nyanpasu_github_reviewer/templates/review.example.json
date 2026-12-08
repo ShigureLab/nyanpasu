@@ -6,7 +6,10 @@
     "merge_base_sha": "abcdef0123456789abcdef0123456789abcdef01",
     "inventory_id": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   },
-  "summary": "配置加载现在同时保存原始开关和推导出的启用状态。请重点看重新加载时，两者能否保持一致。以下均为示例数据。",
+  "summary": "配置加载现在同时保存原始开关和推导出的启用状态。以下均为示例数据。",
+  "review_focus": [
+    "配置从启用切到禁用后，下一次请求会立即读到新值吗？ https://github.com/example/project/blob/0123456789abcdef0123456789abcdef01234567/service/config.py#L40-L48"
+  ],
   "stages": {
     "general": {
       "status": "completed",
