@@ -30,7 +30,7 @@
     "review_focus": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["interfaces"],
+      "required": ["interfaces", "similar_prs"],
       "properties": {
         "interfaces": {
           "$ref": "#/$defs/focusItems",
@@ -38,12 +38,29 @@
         },
         "architecture": { "$ref": "#/$defs/focusItems", "minItems": 1 },
         "architecture_diagram": { "type": "string", "pattern": "\\S" },
+        "similar_prs": {
+          "type": ["array", "null"],
+          "description": "Verified matches. An empty array means none were found; null means the lookup was incomplete.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["url", "relationship"],
+            "properties": {
+              "url": {
+                "type": "string",
+                "pattern": "^https?://[^/]+/[^/]+/[^/]+/pull/[1-9][0-9]*$"
+              },
+              "relationship": { "type": "string", "pattern": "\\S" }
+            }
+          }
+        },
         "other": { "$ref": "#/$defs/focusItems", "minItems": 1 }
       },
       "dependentRequired": { "architecture_diagram": ["architecture"] },
       "anyOf": [
         { "properties": { "interfaces": { "minItems": 1 } } },
         { "required": ["architecture"] },
+        { "properties": { "similar_prs": { "type": "array", "minItems": 1 } } },
         { "required": ["other"] }
       ]
     },
@@ -55,50 +72,6 @@
         "general": { "$ref": "#/$defs/stage" },
         "deep": { "$ref": "#/$defs/stage" }
       }
-    },
-    "pr_comparison": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["status", "summary"],
-      "properties": {
-        "status": { "enum": ["analyzing", "recommended", "no_action", "incomplete"] },
-        "summary": { "type": "string", "minLength": 1 },
-        "related_prs": {
-          "type": "array",
-          "minItems": 1,
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["url", "head_sha", "base_ref", "merge_base_sha"],
-            "properties": {
-              "url": { "type": "string", "pattern": "^https?://" },
-              "head_sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
-              "base_ref": { "type": "string", "minLength": 1 },
-              "merge_base_sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" }
-            }
-          }
-        },
-        "implementation": { "type": "string", "minLength": 1 },
-        "changes": { "type": "string", "minLength": 1 },
-        "merge_order": { "type": "string", "minLength": 1 },
-        "evidence": { "type": "string", "minLength": 1 }
-      },
-      "allOf": [
-        {
-          "if": { "properties": { "status": { "const": "recommended" } } },
-          "then": {
-            "required": ["related_prs", "implementation", "changes", "merge_order", "evidence"]
-          },
-          "else": {
-            "properties": {
-              "implementation": false,
-              "changes": false,
-              "merge_order": false,
-              "evidence": false
-            }
-          }
-        }
-      ]
     },
     "simplification": {
       "type": "object",
@@ -160,7 +133,6 @@
           "review_focus": false,
           "scope": false,
           "simplification": false,
-          "pr_comparison": false,
           "stages": {
             "properties": {
               "general": { "properties": { "status": { "const": "pending" } } },

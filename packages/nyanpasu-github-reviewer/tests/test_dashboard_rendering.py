@@ -87,6 +87,7 @@ def test_findings_can_be_delivered_before_general_completion(report: dict) -> No
 def test_review_focus_is_visible_between_summary_and_stages(report: dict) -> None:
     validator = Draft202012Validator(json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
     report["review_focus"] = {
+        "similar_prs": [],
         "interfaces": ["启动参数新增重载选项。", "部署环境新增重载开关。", "调用方可主动重载配置。"],
         "architecture": ["文件监听器将变更交给配置存储；处理器读取最近一次成功解析的配置。"],
     }
@@ -122,63 +123,47 @@ def test_architecture_diagram_renders_above_its_review_notes(report: dict) -> No
 
 def test_internal_change_keeps_its_focus_without_inventing_an_interface_or_architecture_change(report: dict) -> None:
     validator = Draft202012Validator(json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
-    focus = {"interfaces": [], "other": ["写入失败时是否保留上一次的快照？"]}
+    focus = {"interfaces": [], "similar_prs": [], "other": ["写入失败时是否保留上一次的快照？"]}
     report["review_focus"] = focus
     validator.validate(report)
     output, _ = render(report)
     assert "#### 用户接口\n\n用户接口无变动。" in output
     assert "#### 架构与模块关系" not in output
     assert "#### 其他重点\n\n- 写入失败时是否保留上一次的快照？" in output
-    for incomplete in ({"interfaces": []}, {"other": focus["other"]}):
+    for incomplete in ({"interfaces": [], "similar_prs": []}, {"similar_prs": [], "other": focus["other"]}):
         with pytest.raises(ValidationError):
             validator.validate({**report, "review_focus": incomplete})
 
 
-@pytest.mark.parametrize("status", ["analyzing", "recommended", "no_action", "incomplete"])
-def test_related_pr_advice_requires_concrete_choices_and_remains_nonblocking(report: dict, status: str) -> None:
-    report.update(status="approved", findings={})
+def test_similar_pr_links_and_relationships_appear_in_review_focus(report: dict) -> None:
+    validator = Draft202012Validator(json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
+    match = report["review_focus"]["similar_prs"][0]
+    report["review_focus"] = {"interfaces": [], "similar_prs": [match]}
     report.pop("simplification")
-    comparison = {"status": status, "summary": "两个 PR 均优化离线 SFT 快照。"}
-    if status == "recommended":
-        comparison.update(
-            related_prs=[
-                {
-                    "url": "https://github.com/redai-studio/Relax/pull/447",
-                    "head_sha": "a" * 40,
-                    "base_ref": "main",
-                    "merge_base_sha": "b" * 40,
-                }
-            ],
-            implementation="可先合较小的快照优化；也可优先合入覆盖初始化的完整实现，由维护者选择。",
-            changes="移除已被初始化策略覆盖的重复分支，保留预测消费者测试。",
-            merge_order="无硬依赖；后合入的 PR 应移除已经覆盖的部分。",
-            evidence="已比较双方快照消费者；未独立复现 GPU 性能。",
-        )
-    report["pr_comparison"] = comparison
+    validator.validate(report)
+
+    output, links = render(report)
+    assert output.index("### 审查重点") < output.index("#### 相似 PR") < output.index("<th>审查阶段")
+    assert (match["url"], match["url"]) in links
+    assert match["relationship"] in output
+    assert "相关 PR" not in output and "改进建议" not in output
+
+    del match["relationship"]
+    with pytest.raises(ValidationError, match="relationship"):
+        validator.validate(report)
+
+
+@pytest.mark.parametrize("matches, notice", [([], "未找到相似 PR。"), (None, "尚未完成相似 PR 检索。")])
+def test_similar_pr_lookup_distinguishes_no_matches_from_incomplete(
+    report: dict, matches: list | None, notice: str
+) -> None:
+    report["review_focus"]["similar_prs"] = matches
     validator = Draft202012Validator(json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
     validator.validate(report)
-    output, links = render(report)
-    assert "✅ 已通过" in output
-    assert ("#### 相关 PR" in output) is (status != "no_action")
-    assert ("💡" in output) is (status == "recommended")
-    if status == "recommended":
-        url = comparison["related_prs"][0]["url"]
-        assert (url, url) in links
-        for field in ("related_prs", "implementation", "changes", "merge_order", "evidence"):
-            value = comparison.pop(field)
-            with pytest.raises(ValidationError):
-                validator.validate(report)
-            comparison[field] = value
-        assert comparison["implementation"] in output
-        assert comparison["changes"] in output
-        assert comparison["merge_order"] in output
-    else:
-        comparison["implementation"] = "Unverified recommendation"
-        with pytest.raises(ValidationError):
-            validator.validate(report)
-
-    report.pop("pr_comparison")
-    assert "改进建议" not in render(report)[0]
+    assert f"#### 相似 PR\n\n{notice}" in render(report)[0]
+    del report["review_focus"]["similar_prs"]
+    with pytest.raises(ValidationError, match="similar_prs"):
+        validator.validate(report)
 
 
 @pytest.mark.parametrize("scope", ["production", "tests"])
@@ -193,13 +178,10 @@ def test_simplification_can_cover_only_the_investigated_scope(report: dict, scop
     assert omitted["summary"] not in output
 
 
-def test_simplification_and_comparison_share_one_section(report: dict) -> None:
-    report["pr_comparison"] = {"status": "analyzing", "summary": "检查配置解析是否重叠。"}
+def test_simplification_shows_only_actionable_entries(report: dict) -> None:
     output, _ = render(report)
     assert output.count("### 改进建议（非阻塞）") == 1
-    assert output.index("#### 精简") < output.index("#### 相关 PR")
     assert "💡 生产代码 · 1 条建议" in output
-    assert report["pr_comparison"]["summary"] in output
     assert report["simplification"]["production"]["entries"][0]["evidence"] in output
     assert report["simplification"]["tests"]["summary"] not in output
     assert "精简审查与验证依据" not in output
@@ -210,7 +192,6 @@ def test_no_actionable_improvement_hides_section_but_preserves_discussion_histor
     record.update(status="completed", summary="实现已经精简，保留当前结构。")
     record["entries"][0].update(decision="retain", alternative="保留当前实现")
     report["findings"]["F1"]["status"] = "resolved"
-    report["pr_comparison"] = {"status": "no_action", "summary": "两者实现互不重叠。"}
     validator = Draft202012Validator(json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
     validator.validate(report)
 
@@ -218,7 +199,6 @@ def test_no_actionable_improvement_hides_section_but_preserves_discussion_histor
     assert "改进建议" not in output
     assert "💡" not in output
     assert record["summary"] not in output
-    assert report["pr_comparison"]["summary"] not in output
     finding = report["findings"]["F1"]
     assert (finding["url"], finding["title"]) in links
 

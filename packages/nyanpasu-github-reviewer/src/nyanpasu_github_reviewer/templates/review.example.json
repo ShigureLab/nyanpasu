@@ -13,6 +13,12 @@
       "环境变量新增 APP_RELOAD=1。用环境变量配置的部署也可以开启监听，未设置时默认关闭。",
       "公开方法新增 ConfigStore.reload()。嵌入服务的调用方可以主动重新读取配置，解析失败时收到 ConfigError。"
     ],
+    "similar_prs": [
+      {
+        "url": "https://github.com/example/project/pull/42",
+        "relationship": "该 PR 加入了手动重载入口，本次让文件监听器复用同一入口。"
+      }
+    ],
     "architecture": [
       "过去 Handler 保存启动时的配置。现在 ConfigStore 负责替换配置，重点看解析失败后，Handler 是否仍能读到上一次成功的配置。 https://github.com/example/project/blob/0123456789abcdef0123456789abcdef01234567/service/config.py#L40-L48"
     ],

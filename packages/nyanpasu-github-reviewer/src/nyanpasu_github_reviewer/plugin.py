@@ -42,7 +42,6 @@ from nyanpasu_github_reviewer.models import (
     ReviewTrigger,
 )
 from nyanpasu_github_reviewer.poller import GitHubEventsPoller
-from nyanpasu_github_reviewer.pr_compare import prepare_pr_compare, validate_pr_compare_child
 from nyanpasu_github_reviewer.prompt import (
     CI_NOTICE,
     INSTRUCTIONS_DIR,
@@ -349,17 +348,6 @@ class GitHubReviewerPlugin:
                 "reviewer child roles are supplied by the plugin; omit developer_instructions, "
                 f"move task-specific constraints to {destination}, and retry the create request"
             )
-        if request.purpose == "pr-compare":
-            assert self.config is not None
-            assert self.runtime is not None
-            return await asyncio.to_thread(
-                prepare_pr_compare,
-                self.runtime.config,
-                self.config,
-                parent,
-                request,
-                functools.partial(_fetch_pr, self.config),
-            )
         if request.purpose != "independent-design":
             fields = {
                 "ci-analysis": ("fingerprint",),
@@ -409,9 +397,6 @@ class GitHubReviewerPlugin:
                 if child.metadata.get("purpose") == "ci-analysis":
                     validate_ci_child(parent, child)
                     continue
-                if child.metadata.get("purpose") == "pr-compare":
-                    validate_pr_compare_child(parent, child)
-                    continue
                 inventory, allowed = self._scope_for_parent(store, parent)
                 assignment = child.metadata.get("inputs", {}).get("review_scope")
                 if (
@@ -427,8 +412,6 @@ class GitHubReviewerPlugin:
             except ValueError as exc:
                 if child.metadata.get("purpose") == "ci-analysis":
                     error = f"CI analysis cannot resume: {exc}. Refresh CI and dispatch with a new request_key."
-                elif child.metadata.get("purpose") == "pr-compare":
-                    error = f"PR comparison cannot resume: {exc}. Read review-inventory and dispatch with a new request_key."
                 else:
                     error = (
                         f"Deep review cannot resume: {exc}. Read review-inventory and dispatch with a new request_key."
