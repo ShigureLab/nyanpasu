@@ -19,6 +19,16 @@ Once the pinned diff is understood, summarize what changed for the affected modu
 
 Omit `architecture` and `other` when inapplicable. Keep the focus current across revisions and use the stages for progress. Before a long experiment or wait, save evidence in the plan and update the dashboard.
 
+### Human review
+
+Most PRs need no invitation. Start with the PR as a whole: would the answer change what should ship, such as a public contract or an integration decision? Invite only when code, tests and prior discussions leave that choice open and the author or reviewers already involved need someone else's judgment. Report defects and missing tests through the ordinary review. Off mode skips invitations.
+
+Group related details into one question for the person best placed to settle it. Use `memory.participants`, `memory.search` and, if needed, base-line blame; verify the original contribution and any handoff. A bare approval or the last edit is weak evidence. Preview with `review-invite` using the changed path, question, reason and original permalink. Localize “相关贡献” to the review language.
+
+A `preview` result samples other requests for this person from the latest 100 repository events. Check their dates. If they have been asked repeatedly, defer unless this decision needs their particular input now. Usually one person is enough for the PR; invite another only for an independent decision the first person cannot cover. Preview mode stays private.
+
+In request mode, publish the selected `inline_body` with the usual disclosure in the relevant open thread or on the changed line. Reuse the comment on retries. Pass its `inline_url` and the same suggestion with `send: true`. Invitations do not gate the review decision.
+
 ### Notification rules
 
 Publish the initial review result once. On later turns, a new review or reply requires a new actionable finding, a material change to an existing concern or the review decision, or an outstanding human request that needs an answer. Compare the substance with already published results; a new head, base, review-run identity, additional validation or completed stage alone does not warrant a notification.

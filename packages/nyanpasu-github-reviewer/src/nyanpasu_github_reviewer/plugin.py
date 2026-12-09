@@ -33,6 +33,12 @@ from nyanpasu_github_reviewer.codenip import (
     prepare_codenip,
 )
 from nyanpasu_github_reviewer.events import event_dedupe_key, parse_github_event
+from nyanpasu_github_reviewer.human_review import (
+    ReviewInvitation,
+    evidence_actor,
+    invitation_status,
+    recent_review_requests,
+)
 from nyanpasu_github_reviewer.memory_evidence import fetch_review_feedback, review_participation
 from nyanpasu_github_reviewer.models import (
     GitHubReviewerConfig,
@@ -492,6 +498,13 @@ class GitHubReviewerPlugin:
                 self._root_tool_available,
             ),
             ToolSpec(
+                "review-invite",
+                "Preview an inline reviewer invitation. In request mode, send with its published inline_url.",
+                ReviewInvitation,
+                self.review_invite_control,
+                self._invitation_available,
+            ),
+            ToolSpec(
                 "review-verify",
                 "Root reviewer: immediately before review publication, verify current PR eligibility and the pinned "
                 "head, base ref and merge-base. This does not verify unchanged requirements or discussions.",
@@ -523,6 +536,41 @@ class GitHubReviewerPlugin:
     @staticmethod
     def _root_tool_available(task: AgentTask) -> bool:
         return task.spawned_by_task_id is None
+
+    def _invitation_available(self, task: AgentTask) -> bool:
+        if (
+            self.config is None
+            or task.spawned_by_task_id is not None
+            or task.kind != "github_reviewer.review"
+            or "ci_snapshot" in task.metadata
+            or not task.metadata.get("review_inventory")
+        ):
+            return False
+        return self.config.human_review_mode(task.metadata["pull_request"]["repo"]) != "off"
+
+    async def review_invite_control(self, task: AgentTask, request: ReviewInvitation) -> dict:
+        return await asyncio.to_thread(self._review_invite, task, request)
+
+    def _review_invite(self, task: AgentTask, request: ReviewInvitation) -> dict:
+        if not self._invitation_available(task):
+            raise ValueError("human review is unavailable for this task")
+        assert self.config is not None
+        pr = PullRequestRef.model_validate(task.metadata["pull_request"])
+        suggestion = request.suggestion
+        if request.send and self.config.human_review_mode(pr.repo) != "request":
+            raise ValueError("sending human review requests is disabled")
+        if suggestion.path not in {item["path"] for item in task.metadata["review_inventory"]["files"]}:
+            raise ValueError("the review question must concern a changed file")
+        self._verify_review(task)
+        if _has_skip_review_label(self.config, pr):
+            raise ValueError("the PR has opted out of review")
+        login = evidence_actor(pr.repo, suggestion, self.config)
+        status = invitation_status(self.config, pr, login, request)
+        result = {"status": status, "suggestion": suggestion.model_dump()}
+        if status == "preview":
+            result["inline_body"] = suggestion.inline_body()
+            result["recent_review_requests"] = recent_review_requests(self.config, pr, login)
+        return result
 
     async def codenip_dispatch_control(self, task: AgentTask, request: CodenipDispatchInput) -> dict:
         assert self.runtime is not None
