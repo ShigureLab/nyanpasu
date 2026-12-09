@@ -8,11 +8,26 @@
   },
   "summary": "服务新增配置热重载，开启后修改配置文件即可更新后续请求的行为。以下均为示例数据。",
   "review_focus": {
-    "interfaces": [
-      "CLI 新增 serve --reload。原有启动命令默认仍只读一次配置，加上该选项后会监听文件变化。",
-      "环境变量新增 APP_RELOAD=1。用环境变量配置的部署也可以开启监听，未设置时默认关闭。",
-      "公开方法新增 ConfigStore.reload()。嵌入服务的调用方可以主动重新读取配置，解析失败时收到 ConfigError。"
-    ],
+    "interfaces": {
+      "cli": {
+        "--reload": {
+          "change": "新增。启动时传入即可监听配置文件，默认关闭。",
+          "url": "https://github.com/example/project/blob/0123456789abcdef0123456789abcdef01234567/service/cli.py#L24"
+        }
+      },
+      "env": {
+        "APP_RELOAD": {
+          "change": "新增。设为 1 开启监听，未设置时关闭。",
+          "url": "https://github.com/example/project/blob/0123456789abcdef0123456789abcdef01234567/service/config.py#L12"
+        }
+      },
+      "api": {
+        "ConfigStore.reload()": {
+          "change": "新增。调用方可主动重载配置，解析失败时收到 ConfigError。",
+          "url": "https://github.com/example/project/blob/0123456789abcdef0123456789abcdef01234567/service/config.py#L40-L48"
+        }
+      }
+    },
     "similar_prs": [
       {
         "url": "https://github.com/example/project/pull/42",

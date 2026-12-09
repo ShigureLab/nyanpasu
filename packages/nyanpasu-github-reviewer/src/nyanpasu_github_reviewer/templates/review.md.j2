@@ -16,7 +16,16 @@
 {% if data.review_focus is defined -%}
 ### 审查重点
 
-{% for key, label in [("interfaces", "用户接口"), ("architecture", "架构与模块关系"), ("other", "其他重点")] if key in data.review_focus -%}
+#### 用户接口
+
+{% for kind, label in [("cli", "CLI 选项变更"), ("env", "环境变量变更"), ("commands", "CLI 命令变更"), ("config", "配置项变更"), ("api", "公开 API 变更"), ("http", "HTTP 接口变更"), ("formats", "公开数据格式变更"), ("ui", "界面入口变更")] if kind in data.review_focus.interfaces -%}
+- {{ label }}：
+{% for name, entry in data.review_focus.interfaces[kind] | dictsort_natural %}  - {{ name | md_code }}：{{ entry.change }} {{ "依据" | md_link(entry.url) }}
+{% endfor -%}
+{% else -%}
+用户接口无变动。
+{% endfor %}
+{% for key, label in [("architecture", "架构与模块关系"), ("other", "其他重点")] if key in data.review_focus -%}
 #### {{ label }}
 
 {% if key == "architecture" and data.review_focus.architecture_diagram is defined -%}
@@ -25,8 +34,6 @@
 {% endif -%}
 {% for point in data.review_focus[key] -%}
 - {{ point | md_body }}
-{% else -%}
-用户接口无变动。
 {% endfor %}
 {% endfor -%}
 #### 相似 PR

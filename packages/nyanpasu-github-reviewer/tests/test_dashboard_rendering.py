@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from html import unescape
 from html.parser import HTMLParser
 
 import pytest
@@ -86,17 +87,26 @@ def test_findings_can_be_delivered_before_general_completion(report: dict) -> No
 
 def test_review_focus_is_visible_between_summary_and_stages(report: dict) -> None:
     validator = Draft202012Validator(json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
-    report["review_focus"] = {
-        "similar_prs": [],
-        "interfaces": ["启动参数新增重载选项。", "部署环境新增重载开关。", "调用方可主动重载配置。"],
-        "architecture": ["文件监听器将变更交给配置存储；处理器读取最近一次成功解析的配置。"],
-    }
+    focus = report["review_focus"]
+    focus.pop("architecture_diagram")
+    focus["interfaces"]["env"]["APP_CONFIG"] = {"change": "新增配置路径。", "url": REVIEW_URL}
     validator.validate(report)
-    output, _ = render(report)
-    interfaces = "\n".join(f"- {point}" for point in report["review_focus"]["interfaces"])
-    architecture = report["review_focus"]["architecture"][0]
-    section = f"### 审查重点\n\n#### 用户接口\n\n{interfaces}\n\n#### 架构与模块关系\n\n- {architecture}"
-    assert output.index(report["summary"]) < output.index(section) < output.index("<th>审查阶段</th>")
+    output, links = render(report)
+    section = unescape(output.split("#### 用户接口\n\n")[1].split("\n\n")[0])
+
+    assert [line.split("：")[0] for line in section.splitlines()] == [
+        "- CLI 选项变更",
+        "  - <code>--reload</code>",
+        "- 环境变量变更",
+        "  - <code>APP_CONFIG</code>",
+        "  - <code>APP_RELOAD</code>",
+        "- 公开 API 变更",
+        "  - <code>ConfigStore.reload()</code>",
+    ]
+    assert "新增配置路径。" in section
+    assert (REVIEW_URL, "依据") in links
+    assert output.index(report["summary"]) < output.index("#### 用户接口") < output.index("#### 架构与模块关系")
+    assert output.index("#### 架构与模块关系") < output.index("<th>审查阶段</th>")
     assert "```mermaid" not in output
     assert "#### 其他重点" not in output
 
@@ -107,6 +117,23 @@ def test_review_focus_is_visible_between_summary_and_stages(report: dict) -> Non
     report["stages"]["general"]["status"] = "running"
     validator.validate(report)
     assert "### 审查重点" not in render(report)[0]
+
+
+def test_interface_groups_require_named_external_entries(report: dict) -> None:
+    validator = Draft202012Validator(json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
+    focus = report["review_focus"]
+    entry = focus["interfaces"]["cli"]["--reload"]
+    for invalid in (
+        ["升级内部依赖。"],
+        {"dependency": {"wheel": entry}},
+        {"cli": {"升级内部依赖": entry}},
+        {"env": {"FIRST, SECOND": entry}},
+        {"config": {}},
+        {"config": {"reload": {"change": "新增配置项。"}}},
+    ):
+        focus["interfaces"] = invalid
+        with pytest.raises(ValidationError):
+            validator.validate(report)
 
 
 def test_architecture_diagram_renders_above_its_review_notes(report: dict) -> None:
@@ -123,14 +150,14 @@ def test_architecture_diagram_renders_above_its_review_notes(report: dict) -> No
 
 def test_internal_change_keeps_its_focus_without_inventing_an_interface_or_architecture_change(report: dict) -> None:
     validator = Draft202012Validator(json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
-    focus = {"interfaces": [], "similar_prs": [], "other": ["写入失败时是否保留上一次的快照？"]}
+    focus = {"interfaces": {}, "similar_prs": [], "other": ["写入失败时是否保留上一次的快照？"]}
     report["review_focus"] = focus
     validator.validate(report)
     output, _ = render(report)
     assert "#### 用户接口\n\n用户接口无变动。" in output
     assert "#### 架构与模块关系" not in output
     assert "#### 其他重点\n\n- 写入失败时是否保留上一次的快照？" in output
-    for incomplete in ({"interfaces": [], "similar_prs": []}, {"similar_prs": [], "other": focus["other"]}):
+    for incomplete in ({"interfaces": {}, "similar_prs": []}, {"similar_prs": [], "other": focus["other"]}):
         with pytest.raises(ValidationError):
             validator.validate({**report, "review_focus": incomplete})
 
@@ -138,7 +165,7 @@ def test_internal_change_keeps_its_focus_without_inventing_an_interface_or_archi
 def test_similar_pr_links_and_relationships_appear_in_review_focus(report: dict) -> None:
     validator = Draft202012Validator(json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
     match = report["review_focus"]["similar_prs"][0]
-    report["review_focus"] = {"interfaces": [], "similar_prs": [match]}
+    report["review_focus"] = {"interfaces": {}, "similar_prs": [match]}
     report.pop("simplification")
     validator.validate(report)
 
@@ -237,7 +264,6 @@ def test_simplification_marker_requires_explicit_actionable_outcome(report: dict
     "path",
     [
         ("summary",),
-        ("review_focus", "interfaces", 0),
         ("review_focus", "architecture", 0),
         *(("stages", stage, "summary") for stage in ("general", "deep")),
         *(("ci", "failures", "check:12345", field) for field in ("summary", "evidence", "next_step")),
