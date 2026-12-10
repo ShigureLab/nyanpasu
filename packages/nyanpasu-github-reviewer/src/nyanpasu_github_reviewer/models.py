@@ -139,14 +139,27 @@ class Projection(GitHubReviewerModel):
 
 
 class ProjectionAssets(GitHubReviewerModel):
+    model_config = ConfigDict(extra="forbid")
     repository: str = Field(pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
     branch: str = Field(min_length=1)
+
+
+class AttachmentAssets(GitHubReviewerModel):
+    model_config = ConfigDict(extra="forbid")
+    session_file: Path
+
+    @field_validator("session_file")
+    @classmethod
+    def _absolute_file(cls, value: Path) -> Path:
+        if not value.is_absolute():
+            raise ValueError("session_file must be an absolute path to a service secret")
+        return value
 
 
 class RepoProjections(GitHubReviewerModel):
     definitions: Path
     enabled: tuple[Projection, ...]
-    assets: ProjectionAssets | None = None
+    assets: ProjectionAssets | AttachmentAssets | None = None
 
     @field_validator("definitions")
     @classmethod

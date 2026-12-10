@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import base64
+import fcntl
 import hashlib
 import json
+import os
+import re
+import subprocess
 import tempfile
 from copy import deepcopy
 from typing import TYPE_CHECKING
@@ -97,6 +101,43 @@ def publish_image(assets: ProjectionAssets, repo: str, inventory: dict, name: st
                 if commit is None:
                     raise
     return f"https://raw.githubusercontent.com/{assets.repository}/{commit}/{path}"
+
+
+def publish_attachment(config: GitHubReviewerConfig, repo: str, file: Path, session_file: Path) -> str:
+    # The renderer gives each repository, comparison range and definition its own immutable directory.
+    # Serialize uploads of the same render across reviewer workers, including board revision retries.
+    cached = file.with_suffix(".attachment-url")
+    with file.with_suffix(".attachment-lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        uploaded = not cached.exists()
+        if not uploaded:
+            url = cached.read_text().strip()
+        else:
+            session = session_file.read_text().strip()
+            if not session:
+                raise ValueError("empty GitHub web session file")
+            result = subprocess.run(
+                [config.gh_llm_bin, "attachment", "upload", str(file), "--repo", repo],
+                env=os.environ | (config.gh_env or {}) | {"GH_SESSION_TOKEN": session},
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=250,
+            )
+            if result.returncode:
+                raise ValueError(
+                    "gh-llm attachment upload failed; check the installed uploader, bot session and repository access"
+                )
+            url = result.stdout.strip()
+        if not re.fullmatch(
+            r"https://github\.com/user-attachments/assets/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", url
+        ):
+            raise ValueError("unexpected GitHub image attachment URL")
+        if uploaded:
+            pending = cached.with_suffix(".attachment-url.tmp")
+            pending.write_text(url)
+            pending.replace(cached)
+        return url
 
 
 def apply_board(config: GitHubReviewerConfig, pr: PullRequestRef, revision: int | None, data: dict) -> dict:

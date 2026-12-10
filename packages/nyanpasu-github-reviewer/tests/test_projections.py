@@ -191,6 +191,51 @@ def test_publish_projected_board_uses_observed_slate_revision(tmp_path, monkeypa
     assert json.loads(kwargs["input_text"])["review_focus"]["architecture_projections"]["graph"]["image"] == url
 
 
+def test_attachment_publication_reuses_the_url_and_keeps_session_out_of_arguments(tmp_path, monkeypatch):
+    url = "https://github.com/user-attachments/assets/e088409f-7c00-4216-9ada-688212433295"
+    image = tmp_path / "animation.png"
+    image.write_bytes(b"image")
+    session = tmp_path / "web-session"
+    session.write_text("example-session\n")
+    execute = Mock(return_value=subprocess.CompletedProcess([], 0, url + "\n", ""))
+    monkeypatch.setattr(projection_dashboard.subprocess, "run", execute)
+    config = GitHubReviewerConfig(gh_llm_bin="/bin/gh-llm", gh_env={"GH_TOKEN": "example-api"})
+    assert projection_dashboard.publish_attachment(config, REPO, image, session) == url
+    session.unlink()
+    assert projection_dashboard.publish_attachment(config, REPO, image, session) == url
+    execute.assert_called_once()
+    args, kwargs = execute.call_args
+    assert args[0] == [config.gh_llm_bin, "attachment", "upload", str(image), "--repo", REPO]
+    assert kwargs["env"]["GH_SESSION_TOKEN"] == "example-session"
+    assert kwargs["env"]["GH_TOKEN"] == "example-api"
+    schema = json.loads((TEMPLATES_DIR / "review.schema.json").read_text())
+    validate(
+        {"summary": "changed", "image": url},
+        schema["properties"]["review_focus"]["properties"]["architecture_projections"]["additionalProperties"],
+    )
+
+
+def test_missing_session_keeps_summary_and_surfaces_upload_failure(tmp_path, monkeypatch):
+    plugin_config = config_for(tmp_path, tmp_path / "definitions").model_dump()
+    plugin_config["repos"][REPO]["projections"]["assets"] = {"session_file": tmp_path / "missing"}
+    plugin = GitHubReviewerPlugin(GitHubReviewerConfig.model_validate(plugin_config))
+    module = importlib.import_module("nyanpasu_github_reviewer.plugin")
+    monkeypatch.setattr(plugin, "_verify_review", Mock(return_value={}))
+    monkeypatch.setattr(module, "_has_skip_review_label", Mock(return_value=False))
+    slate = Mock(return_value={"action": "updated"})
+    monkeypatch.setattr(module, "apply_board", slate)
+    image = tmp_path / "animation.png"
+    image.write_bytes(b"image")
+    task, request = board_task(
+        {"graph": {"section": "architecture", "status": "changed", "image": str(image), "summary": "Edge changed"}}
+    )
+    assert "graph" in plugin._projection_board(task, request)["attachment_warnings"]
+    assert slate.call_args.args[-1]["review_focus"]["architecture_projections"] == {
+        "graph": {"summary": "Edge changed"}
+    }
+    assert not image.with_suffix(".attachment-url").exists()
+
+
 def test_interface_field_deltas_preserve_json_types():
     assert projection_runner._field_changes({"default": False}, {"default": 0}) == "default false → 0"
     assert projection_runner._field_changes({}, {"propagate": True}) == "propagate 未声明 → true"

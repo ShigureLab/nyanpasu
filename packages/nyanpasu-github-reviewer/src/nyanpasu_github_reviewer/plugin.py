@@ -36,6 +36,7 @@ from nyanpasu_github_reviewer.codenip import (
 from nyanpasu_github_reviewer.events import event_dedupe_key, parse_github_event
 from nyanpasu_github_reviewer.memory_evidence import fetch_review_feedback, review_participation
 from nyanpasu_github_reviewer.models import (
+    AttachmentAssets,
     GitHubReviewerConfig,
     PullRequestRef,
     ReviewAction,
@@ -43,7 +44,13 @@ from nyanpasu_github_reviewer.models import (
     ReviewTrigger,
 )
 from nyanpasu_github_reviewer.poller import GitHubEventsPoller
-from nyanpasu_github_reviewer.projection_dashboard import ProjectionBoardInput, apply_board, board_data, publish_image
+from nyanpasu_github_reviewer.projection_dashboard import (
+    ProjectionBoardInput,
+    apply_board,
+    board_data,
+    publish_attachment,
+    publish_image,
+)
 from nyanpasu_github_reviewer.projection_runner import compare_projections
 from nyanpasu_github_reviewer.prompt import (
     CI_NOTICE,
@@ -611,13 +618,22 @@ class GitHubReviewerPlugin:
                 raise ValueError("review publication skipped by label")
 
         urls = {}
+        warnings = {}
         if settings.assets and images:
             verify()
             for name, image in images.items():
-                urls[name] = publish_image(settings.assets, pr.repo, inventory, name, image, config.gh_env)
+                if isinstance(settings.assets, AttachmentAssets):
+                    try:
+                        urls[name] = publish_attachment(config, pr.repo, image, settings.assets.session_file)
+                    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                        warnings[name] = str(exc)
+                        logger.warning("Projection attachment {} for {}#{}: {}", name, pr.repo, pr.number, exc)
+                else:
+                    urls[name] = publish_image(settings.assets, pr.repo, inventory, name, image, config.gh_env)
         data = board_data(request, results, urls)
         verify()
-        return apply_board(config, pr, request.revision, data)
+        result = apply_board(config, pr, request.revision, data)
+        return result | {"attachment_warnings": warnings} if warnings else result
 
     async def ci_refresh_control(self, task: AgentTask, request: EmptyInput) -> dict:
         pr, snapshot = await asyncio.to_thread(self._refresh_ci, task)

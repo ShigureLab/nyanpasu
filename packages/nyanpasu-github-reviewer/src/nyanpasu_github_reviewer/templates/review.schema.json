@@ -62,7 +62,10 @@
             "required": ["summary"],
             "properties": {
               "summary": { "type": "string", "pattern": "\\S" },
-              "image": { "type": "string", "pattern": "^(?:https://raw\\.githubusercontent\\.com/[A-Za-z0-9_./-]+/)?[A-Za-z0-9_-]+\\.png$" }
+              "image": {
+                "type": "string",
+                "pattern": "^(?:https://raw\\.githubusercontent\\.com/[A-Za-z0-9_./-]+/)?[A-Za-z0-9_-]+\\.png$|^https://github\\.com/user-attachments/assets/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
+              }
             }
           }
         },
