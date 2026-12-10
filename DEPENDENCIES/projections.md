@@ -9,6 +9,8 @@ Install these tools in the environment that runs the Nyanpasu service. Enable th
 | Display an architecture animation                                        | The comparison tools above, sandboxed headless Chromium or Chrome, and FFmpeg with the concat demuxer, APNG encoder/muxer and `-fps_mode` support. Text-only interface projections run with the comparison tools alone.                             |
 | Publish to the existing PR dashboard                                     | The reviewer's [gh](github-cli.md) and [gh-slate](gh-slate.md) setup and permission to write the PR dashboard. Publishing images also requires a configured, publicly readable asset repository and Contents write permission on its target branch. |
 
+The dashboard uploader writes a PNG to the configured asset repository, then includes its URL in the existing gh-slate comment. GitHub CLI also offers native file attachments for `gh pr comment --attach`. GitHub requires push access to the PR repository for that operation. See [attaching files with GitHub CLI](https://docs.github.com/en/github-cli/github-cli/attaching-files-with-github-cli).
+
 ## Install the comparison CLI
 
 Choose the archive for the service's OS and CPU from the [0.4.0 release](https://github.com/githubnext/projections/releases/tag/v0.4.0). For Linux x86-64, the following commands install the verified binary into an image during its build. Run them in an empty build directory with `curl`, `tar`, `xz` and `sha256sum` available.
@@ -27,7 +29,9 @@ projections --version
 
 ## Architecture animations
 
-Install Chromium with its Linux shared libraries and a compatible FFmpeg. On Debian, the `chromium` and `ffmpeg` distribution packages include their OS dependencies. A container can also mount a complete Chrome for Testing browser directory read-only. Set `PROJECTIONS_BROWSER` in the **service environment** to the in-container executable, for example `/opt/review-chromium/chrome`. The browser needs a writable temporary directory for its profile. Use a container init process to reap browser children.
+Install Chromium with its Linux shared libraries and a compatible FFmpeg. On Debian, the `chromium` and `ffmpeg` distribution packages include their OS dependencies. A container can also mount a complete Chrome for Testing browser directory read-only. Set `PROJECTIONS_BROWSER` in the **service environment** to the in-container executable, for example `/opt/review-chromium/chrome`.
+
+Give the service user a writable temporary directory for the browser profile. Chrome for Testing also writes its crash database under `${XDG_CONFIG_HOME:-$HOME/.config}/google-chrome-for-testing`. If the parent is managed by root, provision that browser subdirectory with the service UID and mode `0700`. A missing or unwritable crash directory can produce `chrome_crashpad_handler: --database is required` even when the browser version check succeeds. Use a container init process to reap browser children.
 
 ### Linux container sandbox
 
