@@ -7,6 +7,8 @@ from loguru import logger
 from nyanpasu.models import InstructionDocument
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from nyanpasu_github.models import GitHubRepoSettings, InstructionDocumentSettings
 
 
@@ -45,7 +47,7 @@ def instruction_documents_for_repo(
     *,
     repo: str,
     plugin_instruction_docs: tuple[InstructionDocumentSettings, ...],
-    repo_settings: dict[str, GitHubRepoSettings],
+    repo_settings: Mapping[str, GitHubRepoSettings],
 ) -> tuple[InstructionDocument, ...]:
     settings = list(plugin_instruction_docs)
     if repo_config := repo_settings.get(repo):

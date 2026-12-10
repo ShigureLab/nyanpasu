@@ -2,17 +2,17 @@ from __future__ import annotations
 
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from nyanpasu_github.models import (
     GitHubRepoConfig as RepoConfig,
-    GitHubRepoSettings as RepoSettings,
+    GitHubRepoSettings,
     InstructionDocumentSettings,
     PullRequestRef,
     as_str_tuple,
     repo_configs_from_settings,
 )
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 
 class ReviewAction(StrEnum):
@@ -120,6 +120,51 @@ class PollCycleResult(GitHubReviewerModel):
     ignored: int
     baselined: int
     repos: tuple[str, ...]
+
+
+class Projection(GitHubReviewerModel):
+    id: Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")]
+    section: Literal["architecture", "cli", "env", "commands", "config", "api", "http", "formats", "ui"]
+    paths: tuple[str, ...] = Field(min_length=1)
+    # Interface projections can select the public declarations from a mixed extraction.
+    entity_kinds: tuple[str, ...] = ()
+    trust: bool = False
+
+    @field_validator("entity_kinds")
+    @classmethod
+    def _interface_kinds(cls, kinds: tuple[str, ...], info: ValidationInfo) -> tuple[str, ...]:
+        if kinds and info.data.get("section") == "architecture":
+            raise ValueError("entity_kinds applies only to user interface projections")
+        return kinds
+
+
+class ProjectionAssets(GitHubReviewerModel):
+    repository: str = Field(pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+    branch: str = Field(min_length=1)
+
+
+class RepoProjections(GitHubReviewerModel):
+    definitions: Path
+    enabled: tuple[Projection, ...]
+    assets: ProjectionAssets | None = None
+
+    @field_validator("definitions")
+    @classmethod
+    def _absolute_directory(cls, path: Path) -> Path:
+        if not path.is_absolute():
+            raise ValueError("definitions must be a trusted absolute directory outside PR worktrees")
+        return path
+
+    @field_validator("enabled")
+    @classmethod
+    def _unique_ids(cls, enabled: tuple[Projection, ...]) -> tuple[Projection, ...]:
+        if len({projection.id for projection in enabled}) != len(enabled):
+            raise ValueError("projection IDs must be unique")
+        return enabled
+
+
+class RepoSettings(GitHubRepoSettings):
+    projections: RepoProjections | None = None
 
 
 class GitHubReviewerConfig(BaseModel):

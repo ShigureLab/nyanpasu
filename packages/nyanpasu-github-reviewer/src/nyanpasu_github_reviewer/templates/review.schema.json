@@ -54,6 +54,18 @@
           }
         },
         "architecture": { "$ref": "#/$defs/focusItems", "minItems": 1 },
+        "architecture_projections": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["summary"],
+            "properties": {
+              "summary": { "type": "string", "pattern": "\\S" },
+              "image": { "type": "string", "pattern": "^(?:https://raw\\.githubusercontent\\.com/[A-Za-z0-9_./-]+/)?[A-Za-z0-9_-]+\\.png$" }
+            }
+          }
+        },
         "architecture_diagram": { "type": "string", "pattern": "\\S" },
         "similar_prs": {
           "type": ["array", "null"],
@@ -77,6 +89,7 @@
       "anyOf": [
         { "properties": { "interfaces": { "minProperties": 1 } } },
         { "required": ["architecture"] },
+        { "required": ["architecture_projections"] },
         { "properties": { "similar_prs": { "type": "array", "minItems": 1 } } },
         { "required": ["other"] }
       ]
@@ -242,6 +255,7 @@
         "additionalProperties": false,
         "required": ["change", "url"],
         "properties": {
+          "projection": { "type": "string", "minLength": 1 },
           "change": { "type": "string", "pattern": "^[^\\r\\n]*\\S[^\\r\\n]*$" },
           "url": { "type": "string", "pattern": "^https?://[^\\s]+$" }
         }

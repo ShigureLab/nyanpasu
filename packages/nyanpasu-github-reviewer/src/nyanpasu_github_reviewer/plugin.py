@@ -6,6 +6,7 @@ import hashlib
 import json
 import subprocess
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import APIRouter, Header, HTTPException, Request
@@ -42,6 +43,8 @@ from nyanpasu_github_reviewer.models import (
     ReviewTrigger,
 )
 from nyanpasu_github_reviewer.poller import GitHubEventsPoller
+from nyanpasu_github_reviewer.projection_dashboard import ProjectionBoardInput, apply_board, board_data, publish_image
+from nyanpasu_github_reviewer.projection_runner import compare_projections
 from nyanpasu_github_reviewer.prompt import (
     CI_NOTICE,
     INSTRUCTIONS_DIR,
@@ -500,6 +503,14 @@ class GitHubReviewerPlugin:
                 self._root_tool_available,
             ),
             ToolSpec(
+                "review-dashboard",
+                "Apply the complete parent dashboard candidate with the pinned projections via gh-slate. "
+                "Pass the observed revision for updates and optional architecture summaries keyed by projection ID.",
+                ProjectionBoardInput,
+                self.projection_board_control,
+                lambda task: self._root_tool_available(task) and "review_projections" in task.metadata,
+            ),
+            ToolSpec(
                 "ci-refresh",
                 "Root reviewer: refresh current PR eligibility, head, CI failure instances and snapshot fingerprint "
                 "before acting or publishing CI evidence. A failed refresh does not establish recovery.",
@@ -568,6 +579,46 @@ class GitHubReviewerPlugin:
     async def review_verify_control(self, task: AgentTask, request: EmptyInput) -> dict:
         return await asyncio.to_thread(self._verify_review, task)
 
+    async def projection_board_control(self, task: AgentTask, request: ProjectionBoardInput) -> dict:
+        write = asyncio.create_task(asyncio.to_thread(self._projection_board, task, request))
+        try:
+            return await asyncio.shield(write)
+        except asyncio.CancelledError:
+            await write
+            raise
+
+    def _projection_board(self, task: AgentTask, request: ProjectionBoardInput) -> dict:
+        assert self.config is not None
+        config = self.config
+        pr = PullRequestRef.model_validate(task.metadata["pull_request"])
+        inventory = task.metadata["review_inventory"]
+        if request.data.get("source") != review_source(inventory):
+            raise ValueError("dashboard source must match the pinned review inventory")
+        results = task.metadata["review_projections"]
+        settings = config.repos[pr.repo].projections
+        images = {name: Path(item["image"]) for name, item in results.items() if "image" in item}
+        if request.preview or not config.can_publish or settings is None:
+            filenames = {name: f"{name}.png" for name in images}
+            return {
+                "published": False,
+                "data": board_data(request, results, filenames),
+                "preview_assets": {filenames[name]: str(image) for name, image in images.items()},
+            }
+
+        def verify() -> None:
+            self._verify_review(task)
+            if _has_skip_review_label(config, pr):
+                raise ValueError("review publication skipped by label")
+
+        urls = {}
+        if settings.assets and images:
+            verify()
+            for name, image in images.items():
+                urls[name] = publish_image(settings.assets, pr.repo, inventory, name, image, config.gh_env)
+        data = board_data(request, results, urls)
+        verify()
+        return apply_board(config, pr, request.revision, data)
+
     async def ci_refresh_control(self, task: AgentTask, request: EmptyInput) -> dict:
         pr, snapshot = await asyncio.to_thread(self._refresh_ci, task)
         return {"pull_request": pr.model_dump(mode="json"), "snapshot": ci_snapshot_data(snapshot)}
@@ -615,7 +666,10 @@ class GitHubReviewerPlugin:
             self.state_store.update_task_input(task)
         if "base_ref" not in inventory:
             raise ValueError("review inventory predates range tracking; start a new review run")
-        return {"inventory": inventory, "source": review_source(inventory)}
+        response = {"inventory": inventory, "source": review_source(inventory)}
+        if "review_projections" in task.metadata:
+            response["projections"] = task.metadata["review_projections"]
+        return response
 
     async def prepare_task(
         self, task: AgentTask, coalesced: tuple[AgentTask, ...], context: AgentContext | None
@@ -732,17 +786,29 @@ class GitHubReviewerPlugin:
             self.runtime.config, task.model_copy(update={"workspace": workspace, "metadata": metadata})
         )
         metadata["review_inventory"] = inventory
+        metadata.pop("review_projections", None)
         metadata["memory_query"] += "\n" + "\n".join(item["path"] for item in inventory["files"])
         metadata.pop("review_scope", None)
         review_delta = None
+        previous_projections = False
         if workspace is not None and (context is not None or any(t.kind != "pull_request_opened" for t in triggers)):
             try:
                 dashboard = read_review_dashboard(self.config, pr)
             except (OSError, subprocess.TimeoutExpired, GitHubCommandError, ValueError):
+                previous_projections = True  # A stale projection may still need clearing.
                 logger.warning("Review dashboard unavailable for {}; using the full pinned diff", pr.key)
             else:
                 if dashboard is not None:
+                    focus = dashboard["data"].get("review_focus", {})
+                    previous_projections = bool(focus.get("architecture_projections")) or any(
+                        "projection" in row for group in focus.get("interfaces", {}).values() for row in group.values()
+                    )
                     review_delta = build_review_delta(workspace.local_path, inventory, dashboard["data"])
+        settings = self.config.repos[pr.repo].projections
+        if settings and workspace:
+            results = compare_projections(settings, pr.repo, workspace.local_path, inventory, self.runtime.config)
+            if previous_projections or any(result["status"] != "unmatched" for result in results.values()):
+                metadata["review_projections"] = results
         prompt = build_review_prompt(
             self.config,
             pr,
@@ -752,6 +818,8 @@ class GitHubReviewerPlugin:
             previous_task_head=context.revision if context else None,
             review_delta=review_delta,
         )
+        if "review_projections" in metadata:
+            prompt += "\nUse review-dashboard for every review board apply this turn (see review-output.md)."
         return task.model_copy(
             update={
                 "workspace": workspace,

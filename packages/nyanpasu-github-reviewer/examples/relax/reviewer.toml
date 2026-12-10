@@ -1,0 +1,16 @@
+[plugins.settings.github_reviewer.repos."redai-studio/Relax"]
+local_path = "/srv/repos/Relax"
+github_remote = "https://github.com/redai-studio/Relax.git"
+base_branches = ["main"]
+
+[plugins.settings.github_reviewer.repos."redai-studio/Relax".projections]
+definitions = "/srv/trusted/relax/.github/projections"
+enabled = [
+  { id = "session-release", section = "architecture", paths = ["relax/agentic/session/service.py", "relax/agentic/pipeline/runtime.py"], trust = true },
+  { id = "relax-cli", section = "cli", paths = ["relax/utils/arguments.py"], trust = true },
+  { id = "relax-env", section = "env", paths = ["relax/utils/env.py"], trust = true },
+]
+
+[plugins.settings.github_reviewer.repos."redai-studio/Relax".projections.assets]
+repository = "YOUR-ORG/review-assets"
+branch = "main"

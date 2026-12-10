@@ -1,0 +1,21 @@
+{
+  "id": "session-release",
+  "title": "Relax \u00b7 Session release",
+  "extractor": {
+    "sources": [
+      ".github/projections/session-release/extract.py"
+    ],
+    "access": "files",
+    "command": [
+      "python3",
+      ".github/projections/session-release/extract.py"
+    ]
+  },
+  "renderer": "graph",
+  "execution": {
+    "scope": [
+      "relax/agentic/session/service.py",
+      "relax/agentic/pipeline/runtime.py"
+    ]
+  }
+}

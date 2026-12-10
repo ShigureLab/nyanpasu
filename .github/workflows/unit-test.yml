@@ -78,6 +78,16 @@ jobs:
         run: |
           just ci-install
 
+      - name: Install Projections for the reviewer integration test
+        if: matrix.python-version == '3.11'
+        working-directory: ${{ runner.temp }}
+        run: |
+          archive=projections-cli-x86_64-unknown-linux-musl.tar.xz
+          curl -fsSLO "https://github.com/githubnext/projections/releases/download/v0.4.0/$archive"
+          echo "bcec28c6533b8bb8a310656159d41acb6f41662b9173f55b9d144925d3b0d14c  $archive" | sha256sum -c -
+          tar -xf "$archive"
+          echo "$RUNNER_TEMP/${archive%.tar.xz}" >> "$GITHUB_PATH"
+
       - name: Enable evaluation mount namespaces
         run: |
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0

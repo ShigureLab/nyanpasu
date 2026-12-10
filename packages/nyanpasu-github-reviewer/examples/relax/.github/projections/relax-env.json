@@ -1,0 +1,21 @@
+{
+  "id": "relax-env",
+  "title": "Relax \u00b7 ENV declarations",
+  "extractor": {
+    "sources": [
+      ".github/projections/declarations/extract.py"
+    ],
+    "access": "files",
+    "command": [
+      "python3",
+      ".github/projections/declarations/extract.py",
+      "env"
+    ]
+  },
+  "execution": {
+    "scope": [
+      "relax/utils/env.py"
+    ]
+  },
+  "renderer": "graph"
+}

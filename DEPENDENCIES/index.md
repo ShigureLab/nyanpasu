@@ -20,6 +20,8 @@ Package versions and complete transitive dependencies remain authoritative in [p
 | [GitHub CLI (`gh`)](github-cli.md)                            | Required for either GitHub plugin                 | GitHub authentication and API operations                     |
 | [gh-llm](gh-llm.md)                                           | Required by the current reviewer workflow         | PR context, review locations, threads, and review submission |
 | [gh-slate](gh-slate.md)                                       | Required by the current reviewer workflow         | The `nyanpasu-review` GitHub dashboard comment               |
+| [GitHub Next Projections](projections.md)                     | Required for enabled review projections           | Compare public declarations and architecture across a PR     |
+| [Chromium and FFmpeg](projections.md#architecture-animations) | Required for architecture animations              | Render graph frames and encode the looping PNG               |
 | [SQLite](sqlite.md)                                           | Python module required; CLI optional              | Persistent task state and optional manual diagnostics        |
 
 ## Agent skills

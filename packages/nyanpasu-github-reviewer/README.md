@@ -54,6 +54,50 @@ Route reviews with `tasks.kinds."github_reviewer.review".execution` and configur
 
 Reviews use the repository's configured memory audience; the default reads public source summaries plus that repository's shared audience and contributes only to the shared audience. Independent-design children have memory disabled. Their default kind is `github_reviewer.independent-design`, which can select a different backend/model from the parent. See [background memory](../../README.md#background-memory) for access controls, extraction, and consolidation.
 
+## GitHub Next Projections
+
+The parent reviewer can add a repository's structural comparisons to the existing review dashboard. A graph appears under **审查重点 → 架构与模块关系**. Public declaration changes appear under **用户接口**, with source links at the head for additions and modifications and at the merge base for removals. The parent can explain a graph in one sentence. Mermaid and manually reviewed interfaces remain available alongside it.
+
+1. Install the Projections CLI on the service `PATH`. Architecture animations also need a sandboxed headless browser and FFmpeg. See the [runtime dependencies, container setup and verification commands](../../DEPENDENCIES/projections.md).
+2. Copy the maintainer-reviewed [.github/projections bundle](examples/relax/.github/projections) to a dedicated directory such as `/srv/trusted/relax/.github/projections`. Mount it read-only in the service. Install updated bundles from reviewed maintainer revisions. The same snapshot supplies the definition and executable code for both sides. Forks can change the input source files. Their projection definitions and preparation scripts do not enter this bundle.
+3. Merge the [per-repository TOML example](examples/relax/reviewer.toml) into the service configuration. Set the actual repository checkout, trusted bundle directory, and asset repository and branch. Each enabled ID names a definition file. Its `paths` are repository-relative shell patterns matched against the full PR inventory, including both sides of a rename. Include all extraction inputs. File-reading built-ins normally use the default `trust = false`. Enable `trust` for reviewed custom `access: "files"` extractors that read source as data. The first version supports file analysis without preparing a PR toolchain.
+4. For live images, initialize the configured asset branch in a **public repository** where the review diagrams may be published. Give the bot Contents write permission on that repository and permission to write review comments and the dashboard on the base repository. The branch must accept the bot's commits. The review credential comes from the existing GitHub integration. The fork needs no write token. Image paths contain the compared SHAs and a content digest. Dashboard URLs use the immutable asset commit. Keep those commits available for the lifetime of linked comments.
+
+The reviewer prepares each relevant comparison from the inventory's `merge_base_sha..head_sha`. The cache under `<state_dir>/projections` includes both revisions, the projection settings, the trusted bundle content, and CLI version. `comparison.json` holds the facts used to build the dashboard and render the animation. `review-inventory` reports each selected projection as `changed`, `empty`, `unmatched`, or `failed`, with an error for failures. Later events retry failures. An empty comparison skips Chromium. The parent uses `review-dashboard` to merge the full snapshot into its gh-slate candidate, including removal of obsolete graph and interface entries. It uses the observed board revision and rechecks the current inventory and skip label before writing.
+
+With `dry_run = true` or `post_reviews = false`, the same action returns local board data and a `preview_assets` map. Copy those files alongside the result of `gh-slate render nyanpasu-review --config /path/to/boards.toml --profile review --data board.json` to view the animation. Both external writes are disabled in these modes. Omitting the optional `assets` section allows text-only publication with a local image preview.
+
+### User interfaces
+
+Set `section` to the dashboard group for the declarations your repository exposes. Each interface projection produces text entries and runs without a browser or asset repository.
+
+| Section    | Public declaration                                          |
+| ---------- | ----------------------------------------------------------- |
+| `cli`      | Option such as `--config`                                   |
+| `env`      | Registered environment variable                             |
+| `commands` | Command invocation, including the executable and subcommand |
+| `config`   | User-settable configuration key, qualified by its section   |
+| `api`      | Exported symbol, qualified by its public module or type     |
+| `http`     | HTTP method and route                                       |
+| `formats`  | Public file or wire-format declaration                      |
+| `ui`       | User-accessible screen or navigation entry                  |
+
+Use an existing file-based extractor or install a trusted repository-specific one. The entity's `label` supplies the exact public name, its `data` holds the caller-visible fields to compare, and its `evidence` names a repository-relative source file and optional line. Use distinct public names in each group. Set `entity_kinds` to the extractor's public entity kinds when it also emits implementation details. Without a filter, all entities are included. Changes confined to relationships or filtered kinds produce no interface rows.
+
+- The [Nyanpasu commands configuration](examples/nyanpasu/reviewer.toml) uses the [Typer extractor](examples/nyanpasu/.github/projections/commands/extract.py) to read the installed console-script name and directly decorated, visible top-level command names. It covers command registration and naming. The [PR #20 replay](examples/nyanpasu/replay/dashboard.md) shows the added `nyanpasu subtask` command.
+- For a repository with an OpenAPI document, copy the [HTTP configuration](examples/openapi/reviewer.toml) and [definition](examples/openapi/.github/projections/http-routes.json). Set both file paths to the public specification. The built-in `openapi-spec` extractor runs with the default trust setting. Selecting `operation` includes routes and their declared signatures. Shared schema changes can be reviewed separately.
+- The [Relax configuration](examples/relax/reviewer.toml) selects its CLI and environment registries. Other groups use the same declaration contract when a repository supplies a matching projection.
+
+### Relax #961 replay
+
+The [rendered dashboard](examples/relax/replay/dashboard.md) and [animated PNG](examples/relax/replay/session-release.png) use the squash commit `08fddfb07ac564f87c3d6a3391955f063bd003b0` and its parent `3ae53d814f0470fb8198df52eca3d36d6ff4632c`. The replay uses the same pinned inventory, projection runner, dashboard merge and gh-slate profile as an open PR.
+
+- `session-release` walks the cleanup method and the reachable methods on the known backend adapter. The graph shows statically recognized calls and HTTP endpoint expressions. It has seven changes in two steps for this PR.
+- `relax-cli` compares literal flag registrations, aliases, explicit argparse fields, `reset_arg` defaults and simple named flag wrappers in `relax/utils/arguments.py`. A known existing action keeps its other fields when reset. For inherited actions the source only specifies the reset default and the fallback registration. Dynamic option injection, upstream defaults and runtime expression values are outside this static view.
+- `relax-env` reads the name, type, default and Ray propagation setting from `Envs` registrations. It reports changes to the registry. Public support or migration claims need separate evidence. Extraction does not read the values of the registered variables from the host environment.
+
+Run `uv run pytest packages/nyanpasu-github-reviewer/tests/test_projections.py` with the CLI on PATH for the four-push regression. It uses real Git and Projections and substitutes only the browser rendering step and external services. The linked #961 preview used Chromium and FFmpeg.
+
 ## Session Instructions And Turn Input
 
 The fixed reviewer role is maintained in [reviewer.md](src/nyanpasu_github_reviewer/instructions/reviewer.md). It binds the PR identity, review boundaries, continuation rules, language, and skill usage to the agent session. Each execution renders its disclosure footer from the task’s resolved `model` and `reasoning` target. If the model is unset, the footer names Codex or Claude Code without guessing a model. [review-output.md](src/nyanpasu_github_reviewer/instructions/review-output.md) is the reference for priorities, suggestions, review decisions, and footer placement. Tool procedures come from the `github-conversation` and `gh-slate` skills.

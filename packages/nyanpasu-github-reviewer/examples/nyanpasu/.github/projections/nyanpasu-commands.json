@@ -1,0 +1,11 @@
+{
+  "id": "nyanpasu-commands",
+  "title": "Nyanpasu CLI commands",
+  "extractor": {
+    "sources": [".github/projections/commands/extract.py"],
+    "access": "files",
+    "command": ["python3", ".github/projections/commands/extract.py"]
+  },
+  "execution": { "scope": ["pyproject.toml", "src/nyanpasu/__main__.py"] },
+  "renderer": "graph"
+}

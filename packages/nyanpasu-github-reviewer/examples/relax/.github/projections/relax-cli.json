@@ -1,0 +1,21 @@
+{
+  "id": "relax-cli",
+  "title": "Relax \u00b7 CLI declarations",
+  "extractor": {
+    "sources": [
+      ".github/projections/declarations/extract.py"
+    ],
+    "access": "files",
+    "command": [
+      "python3",
+      ".github/projections/declarations/extract.py",
+      "cli"
+    ]
+  },
+  "execution": {
+    "scope": [
+      "relax/utils/arguments.py"
+    ]
+  },
+  "renderer": "graph"
+}

@@ -1,0 +1,7 @@
+{
+  "id": "http-routes",
+  "title": "HTTP routes",
+  "extractor": "openapi-spec",
+  "inputs": { "document": "api/openapi.yaml" },
+  "renderer": "api"
+}

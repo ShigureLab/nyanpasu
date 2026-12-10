@@ -1,0 +1,10 @@
+[plugins.settings.github_reviewer.repos."YOUR-ORG/YOUR-REPO"]
+local_path = "/srv/repos/YOUR-REPO"
+github_remote = "https://github.com/YOUR-ORG/YOUR-REPO.git"
+base_branches = ["main"]
+
+[plugins.settings.github_reviewer.repos."YOUR-ORG/YOUR-REPO".projections]
+definitions = "/srv/trusted/YOUR-REPO/.github/projections"
+enabled = [
+  { id = "http-routes", section = "http", paths = ["api/openapi.yaml"], entity_kinds = ["operation"] },
+]

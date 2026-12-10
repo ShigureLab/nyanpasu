@@ -1,0 +1,461 @@
+from __future__ import annotations
+
+import ast
+import base64
+import hashlib
+import importlib
+import json
+import runpy
+import shutil
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+from jsonschema import validate
+from nyanpasu_github.gh import GitHubCommandError
+
+from nyanpasu.config import NyanpasuConfig
+from nyanpasu.control_tools import EmptyInput
+from nyanpasu.models import AgentTask, TaskAction
+from nyanpasu_github_reviewer import projection_dashboard, projection_runner
+from nyanpasu_github_reviewer.models import GitHubReviewerConfig, Projection, ProjectionAssets, PullRequestRef
+from nyanpasu_github_reviewer.plugin import GitHubReviewerPlugin
+from nyanpasu_github_reviewer.projection_dashboard import ProjectionBoardInput
+from nyanpasu_github_reviewer.prompt import TEMPLATES_DIR
+
+EXAMPLE = Path(__file__).resolve().parents[1] / "examples/relax"
+REPO = "redai-studio/Relax"
+BASE = "a" * 40
+HEAD = "b" * 40
+
+
+def config_for(repo, trusted, **kwargs):
+    raw = tomllib.loads((EXAMPLE / "reviewer.toml").read_text())["plugins"]["settings"]["github_reviewer"]
+    raw["repos"][REPO].update(local_path=repo, github_remote=str(repo))
+    raw["repos"][REPO]["projections"]["definitions"] = trusted
+    return GitHubReviewerConfig.model_validate(raw | kwargs)
+
+
+def test_static_registrations(monkeypatch):
+    monkeypatch.setitem(sys.modules, "projections", Mock())
+    extract = runpy.run_path(str(EXAMPLE / ".github/projections/declarations/extract.py"))
+    direct = 'parser.add_argument("--rate", type=int, default=2, required=True, choices=[1, 2])'
+    helper = direct.replace("parser.add_argument(", "reset_arg(parser, ")
+    assert extract["cli"](ast.parse(direct)) == extract["cli"](ast.parse(helper))
+    wrapped = "def interval(parser, name):\n    reset_arg(parser, name, type=int, default=2)\n"
+    assert extract["cli"](ast.parse(wrapped + 'interval(parser, "--rate")'))["--rate"][0] == {
+        "type": "int",
+        "default": 2,
+    }
+    aliases = direct.replace('"--rate"', '"-r", "--rate"') + '\nreset_arg(parser, "--rate", default=4, type=str)'
+    assert extract["cli"](ast.parse(aliases))["--rate"][0] == {
+        "aliases": ["-r"],
+        "choices": [1, 2],
+        "default": 4,
+        "required": True,
+        "type": "int",
+    }
+
+
+def test_asset_retries_reuse_an_immutable_commit(tmp_path, monkeypatch):
+    image = tmp_path / "animation.png"
+    image.write_bytes(b"sample")
+    settings = ProjectionAssets(repository="example/assets", branch="media")
+    inventory = {"merge_base_sha": BASE, "head_sha": HEAD}
+    monkeypatch.setattr(projection_dashboard, "resolve_branch_sha", Mock(return_value="c" * 40))
+    writes = []
+
+    def api(args, **kwargs):
+        if "PUT" in args:
+            payload = json.loads(Path(args[-1]).read_text())
+            assert payload["branch"] == settings.branch
+            assert base64.b64decode(payload["content"]) == image.read_bytes()
+            writes.append(args)
+            return {"commit": {"sha": "d" * 40}}
+        if "commits?" in args[1]:
+            return [{"sha": "d" * 40}]
+        if not writes:
+            raise GitHubCommandError(args, 1, "", "gh: Not Found (HTTP 404)")
+        return {"sha": hashlib.sha1(b"blob 6\0sample").hexdigest()}
+
+    monkeypatch.setattr(projection_dashboard, "gh_json", api)
+    args = settings, REPO, inventory, "graph", image, {}
+    url = projection_dashboard.publish_image(*args)
+    assert url.startswith(
+        f"https://raw.githubusercontent.com/example/assets/{'d' * 40}/projections/{REPO}/{BASE}..{HEAD}/"
+    )
+    assert url == projection_dashboard.publish_image(*args) and len(writes) == 1
+
+
+def board_task(results):
+    pr = PullRequestRef(
+        repo=REPO,
+        number=1,
+        url=f"https://github.com/{REPO}/pull/1",
+        base_ref="main",
+        head_ref="test",
+        head_sha=HEAD,
+        base_sha=BASE,
+        state="open",
+        draft=False,
+    )
+    source = {"merge_base_sha": BASE, "head_sha": HEAD, "base_ref": "main", "inventory_id": "0" * 64}
+    task = AgentTask(
+        task_id="test",
+        action=TaskAction.RUN,
+        context_key="test",
+        prompt="review",
+        metadata={
+            "pull_request": pr.model_dump(mode="json"),
+            "review_inventory": source,
+            "review_projections": results,
+        },
+    )
+    return task, ProjectionBoardInput(data={"source": source})
+
+
+@pytest.mark.parametrize("mode", [{"dry_run": True}, {"post_reviews": False}])
+def test_read_only_projected_dashboard_has_portable_preview_and_no_writes(tmp_path, monkeypatch, mode):
+    plugin = GitHubReviewerPlugin(config_for(tmp_path, tmp_path / "definitions", **mode))
+    module = importlib.import_module("nyanpasu_github_reviewer.plugin")
+    forbidden = Mock(side_effect=AssertionError("unexpected external write"))
+    monkeypatch.setattr(module, "publish_image", forbidden)
+    monkeypatch.setattr(module, "apply_board", forbidden)
+    task, request = board_task(
+        {
+            "graph": {
+                "section": "architecture",
+                "status": "changed",
+                "image": "/cache/graph.png",
+                "summary": "Edge changed",
+            }
+        },
+    )
+    result = plugin._projection_board(task, request)
+    assert not result["published"] and result["preview_assets"] == {"graph.png": "/cache/graph.png"}
+    assert result["data"]["review_focus"]["architecture_projections"]["graph"]["image"] == "graph.png"
+    forbidden.assert_not_called()
+
+
+def test_verified_publication_rechecks_after_upload(tmp_path, monkeypatch):
+    plugin = GitHubReviewerPlugin(config_for(tmp_path, tmp_path / "definitions"))
+    module = importlib.import_module("nyanpasu_github_reviewer.plugin")
+    verify = Mock(side_effect=[{}, ValueError("review range changed")])
+    monkeypatch.setattr(plugin, "_verify_review", verify)
+    monkeypatch.setattr(module, "_has_skip_review_label", Mock(return_value=False))
+    monkeypatch.setattr(module, "publish_image", Mock(return_value="https://example.com/image.png"))
+    slate = Mock()
+    monkeypatch.setattr(module, "apply_board", slate)
+    task, request = board_task(
+        {
+            "graph": {
+                "section": "architecture",
+                "status": "changed",
+                "image": "/cache/graph.png",
+                "summary": "Edge changed",
+            }
+        },
+    )
+    with pytest.raises(ValueError, match="range changed"):
+        plugin._projection_board(task, request)
+    slate.assert_not_called()
+    assert verify.call_count == 2
+
+
+def test_publish_projected_board_uses_observed_slate_revision(tmp_path, monkeypatch):
+    plugin = GitHubReviewerPlugin(config_for(tmp_path, tmp_path / "definitions"))
+    module = importlib.import_module("nyanpasu_github_reviewer.plugin")
+    monkeypatch.setattr(plugin, "_verify_review", Mock(return_value={}))
+    monkeypatch.setattr(module, "_has_skip_review_label", Mock(return_value=False))
+    url = "https://raw.githubusercontent.com/example/assets/commit/foo.png"
+    monkeypatch.setattr(module, "publish_image", Mock(return_value=url))
+    slate = Mock(return_value=subprocess.CompletedProcess([], 0, '{"action":"updated"}', ""))
+    monkeypatch.setattr(projection_dashboard, "_slate", slate)
+    task, request = board_task(
+        {
+            "graph": {
+                "section": "architecture",
+                "status": "changed",
+                "image": "/cache/graph.png",
+                "summary": "Edge changed",
+            }
+        }
+    )
+    request = request.model_copy(update={"revision": 12})
+    assert plugin._projection_board(task, request) == {"action": "updated"}
+    args, kwargs = slate.call_args
+    assert args[2] == "apply" and args[-4:] == ("--mode", "update", "--if-revision", "12")
+    assert json.loads(kwargs["input_text"])["review_focus"]["architecture_projections"]["graph"]["image"] == url
+
+
+def test_interface_field_deltas_preserve_json_types():
+    assert projection_runner._field_changes({"default": False}, {"default": 0}) == "default false → 0"
+    assert projection_runner._field_changes({}, {"propagate": True}) == "propagate 未声明 → true"
+
+
+@pytest.fixture
+def history(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init", "-b", "main")
+    git("config", "user.email", "test@example.org")
+    git("config", "user.name", "test")
+
+    def commit(message):
+        git("add", ".")
+        git("commit", "-m", message)
+        return git("rev-parse", "HEAD")
+
+    def write(path, source):
+        file = repo / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(source)
+
+    return repo, git, commit, write
+
+
+def test_typer_visible_command_names(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "projections", Mock())
+    example = EXAMPLE.with_name("nyanpasu")
+    commands = runpy.run_path(str(example / ".github/projections/commands/extract.py"))["commands"]
+    (tmp_path / "pyproject.toml").write_text('[project.scripts]\ntool = "nyanpasu.__main__:app"')
+    source = tmp_path / "src/nyanpasu/__main__.py"
+    source.parent.mkdir(parents=True)
+    source.write_text(
+        '@app.command(name="list")\ndef ls(): pass\n'
+        "@app.command(hidden=True)\ndef internal(): pass\n"
+        "@app.command()\ndef run_job(): pass\n"
+    )
+    assert set(commands(tmp_path)) == {"tool list", "tool run-job"}
+
+
+@pytest.mark.parametrize("section", ["commands", "config", "api", "http", "formats", "ui"])
+def test_public_declarations_replace_only_derived_rows(section):
+    projection = Projection(id="surface", section=section, paths=("src/*",))
+    item = {"id": "public", "label": "entry", "kind": "decl", "evidence": [{"source": "src/a.py"}]}
+    document = {
+        "before": {"extraction": {"entities": [item | {"data": {"required": False}}]}},
+        "after": {"extraction": {"entities": [item | {"data": {"required": True}}]}},
+        "comparison": {
+            "steps": [],
+            "changes": [{"collection": "entities", "status": "modified", "before": ["public"], "after": ["public"]}],
+        },
+    }
+    result = projection_runner._facts(document, projection, REPO, {"head_sha": HEAD, "merge_base_sha": BASE})
+    manual = {"change": "手工审查", "url": "https://example.org/source"}
+    data = json.loads((TEMPLATES_DIR / "review.example.json").read_text())
+    data["review_focus"]["interfaces"] = {section: {"manual": manual, "obsolete": {**manual, "projection": "old"}}}
+    board = projection_dashboard.board_data(
+        ProjectionBoardInput(data=data), {"surface": {**result, "section": section}}, {}
+    )
+    validate(board, json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
+    assert board["review_focus"]["interfaces"][section] == {
+        "entry": {
+            "change": "声明改变（required false → true）",
+            "url": f"https://github.com/{REPO}/blob/{HEAD}/src/a.py",
+            "projection": "surface",
+        },
+        "manual": manual,
+    }
+    cleared = projection_dashboard.board_data(ProjectionBoardInput(data=board), {}, {})
+    assert cleared["review_focus"]["interfaces"][section] == {"manual": manual}
+
+
+@pytest.mark.skipif(not shutil.which("projections"), reason="requires Projections CLI 0.4.0 on PATH")
+def test_builtin_openapi_routes_use_pinned_sources_and_filter_schemas(history, tmp_path):
+    repo, _, commit, write = history
+    path = "api/openapi.yaml"
+    spec = """openapi: 3.0.3
+info: {title: Example, version: '1'}
+paths:
+  /old:
+    get:
+      operationId: getRecord
+      responses: {'200': {description: OK}}
+components:
+  schemas:
+    Metadata: {type: string}
+"""
+    write(path, spec)
+    base = commit("base")
+    ex = EXAMPLE.with_name("openapi")
+    raw = tomllib.loads((ex / "reviewer.toml").read_text())["plugins"]["settings"]["github_reviewer"]
+    settings = GitHubReviewerConfig.model_validate(raw).repos["YOUR-ORG/YOUR-REPO"].projections
+    assert settings is not None
+    settings = settings.model_copy(update={"definitions": ex / ".github/projections"})
+
+    def compare(head):
+        return projection_runner.compare_projections(
+            settings,
+            REPO,
+            repo,
+            {"merge_base_sha": base, "head_sha": head, "files": [{"path": path}]},
+            NyanpasuConfig(state_dir=tmp_path),
+        )["http-routes"]
+
+    write(path, spec.replace("/old", "/new").replace("type: string", "type: number"))
+    head = commit("move route and change schema")
+    result = compare(head)
+    assert result["status"] == "changed", result
+    assert set(result["entries"]) == {"GET /old", "GET /new"}
+    assert result["entries"]["GET /old"]["url"].endswith(f"{base}/{path}#L5")
+    assert result["entries"]["GET /new"]["url"].endswith(f"{head}/{path}#L5")
+    write(path, spec.replace("type: string", "type: number"))
+    assert compare(commit("restore route, keep schema edit"))["status"] == "empty"
+
+
+@pytest.mark.skipif(not shutil.which("projections"), reason="requires Projections CLI 0.4.0 on PATH")
+@pytest.mark.anyio
+async def test_four_pushes_replace_full_pr_projections(tmp_path, monkeypatch, history):
+    repo, git, commit, write = history
+
+    cli, env = "relax/utils/arguments.py", "relax/utils/env.py"
+    service, runtime = "relax/agentic/session/service.py", "relax/agentic/pipeline/runtime.py"
+    flag = 'parser.add_argument("--legacy", action="store_true", default=False)\n'
+    registry = (
+        "class EnvProperty:\n    def __init__(self, env, dtype, default=None, *, propagate=False): pass\n"
+        "class Envs:\n    pass\n"
+    )
+    adapter = (
+        "class SGLangBackendAdapter:\n    def release(self):\n"
+        '        post(f"{self._router_url}/seal")\n        post(f"{url}/close")\n'
+    )
+    write(cli, flag)
+    write(env, registry)
+    write(service, "def _cleanup_session_once(self):\n    self._generation_backend.release()\n")
+    write(runtime, adapter)
+    base = commit("base")
+    trusted = tmp_path / "trusted"
+    shutil.copytree(EXAMPLE / ".github/projections", trusted)
+    config = config_for(repo, trusted, dry_run=True)
+    plugin = GitHubReviewerPlugin(config)
+    core = NyanpasuConfig(state_dir=tmp_path)
+    plugin.runtime = Mock(config=core)
+    plugin.state_store = Mock()
+    driver = importlib.import_module("nyanpasu_github_reviewer.plugin")
+    monkeypatch.setattr(driver, "_has_skip_review_label", lambda *args: False)
+    render = Mock(side_effect=lambda checkout, document, output: output.write_bytes(b"rendered"))
+    monkeypatch.setattr(projection_runner, "_render", render)
+    pr = PullRequestRef(
+        repo=REPO,
+        number=1,
+        url=f"https://github.com/{REPO}/pull/1",
+        base_ref="main",
+        head_ref="feature",
+        head_sha=base,
+        base_sha=base,
+        state="open",
+        draft=False,
+    )
+    monkeypatch.setattr(driver, "_fetch_pr", lambda *args: pr)
+    dashboard = json.loads((TEMPLATES_DIR / "review.example.json").read_text())
+    dashboard["review_focus"] = {"interfaces": {}, "similar_prs": None}
+    monkeypatch.setattr(driver, "read_review_dashboard", lambda *args: {"data": dashboard})
+
+    git("switch", "-c", "feature")
+    for push in range(1, 5):
+        if push == 1:
+            # A contribution can change both a definition and its code. The runner reads neither as a program.
+            write(".github/projections/session-release.json", (trusted / "session-release.json").read_text())
+            write(".github/projections/session-release/extract.py", 'raise RuntimeError("wrong definition")')
+            write(cli, "")
+            write(runtime, adapter.replace('        post(f"{url}/close")\n', ""))
+        elif push == 2:
+            write("README.md", "documentation only")
+        elif push == 3:
+            write(cli, flag)
+            write(env, registry + '    NEW = EnvProperty("NEW", bool, True, propagate=True)\n')
+        else:
+            write(env, registry)
+            write(runtime, adapter)
+        head = commit(f"push {push}")
+        pr = pr.model_copy(update={"head_sha": head})
+        task = AgentTask(
+            task_id=str(push),
+            action=TaskAction.RUN,
+            context_key="review",
+            kind="github_reviewer.review",
+            execution=core.resolve_execution(),
+            prompt="review",
+            metadata={"pull_request": pr.model_dump(mode="json"), "triggers": [{"kind": "pull_request_synchronize"}]},
+        )
+        prepared = await plugin.prepare_task(task, (), None)
+        observed = await plugin.review_inventory_control(prepared, EmptyInput())
+        assert observed["source"]["merge_base_sha"] == base and observed["source"]["head_sha"] == head
+        assert "review-dashboard" in prepared.prompt
+        assert all(result["status"] != "failed" for result in observed["projections"].values()), observed["projections"]
+        dashboard["source"] = observed["source"]
+        request = ProjectionBoardInput(data=dashboard)
+        dashboard = (await plugin.projection_board_control(prepared, request))["data"]
+        validate(dashboard, json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
+        focus = dashboard["review_focus"]
+        paths = set(git("diff", "--name-only", base, head).splitlines())
+        assert set(focus["interfaces"].get("cli", {})) == ({"--legacy"} if cli in paths else set())
+        assert set(focus["interfaces"].get("env", {})) == ({"NEW"} if env in paths else set())
+        assert set(focus["architecture_projections"]) == ({"session-release"} if runtime in paths else set())
+        if runtime in paths:
+            graph = json.loads(Path(observed["projections"]["session-release"]["comparison"]).read_text())
+            assert {row["id"] for row in graph["comparison"]["changes"]} == {
+                "Worker:POST:/close",
+                "adapter->Worker:POST:/close",
+            }
+            assert len(graph["after"]["extraction"]["relationships"]) == 2
+            assert focus["architecture_projections"]["session-release"]["image"] == "session-release.png"
+        if push == 1:
+            first = prepared
+            assert focus["interfaces"]["cli"]["--legacy"]["url"].endswith(f"{base}/{cli}#L1")
+            repeat = await plugin.prepare_task(task, (), None)
+            assert repeat.metadata["review_projections"] == observed["projections"]
+            assert render.call_count == 1
+        if push == 2:
+            # A stale render attempting to submit a previous candidate fails the live inventory check.
+            with pytest.raises(ValueError, match="range changed"):
+                await plugin.review_verify_control(first, EmptyInput())
+        if push == 3:
+            assert focus["interfaces"]["env"]["NEW"]["url"].endswith(f"{head}/{env}#L5")
+        if push == 4:
+            assert render.call_count == 3
+            assert not (focus["interfaces"] or focus["architecture_projections"])
+
+    # A text-only board can carry projected rows without an architecture section.
+    focus.pop("architecture_projections")
+    focus["interfaces"]["commands"] = {
+        "tool run": {"projection": "commands", "change": "新增声明", "url": "https://example.org/source"}
+    }
+    cleanup = await plugin.prepare_task(task, (), None)
+    assert "review_projections" in cleanup.metadata
+    dashboard = (await plugin.projection_board_control(cleanup, ProjectionBoardInput(data=dashboard)))["data"]
+    assert dashboard["review_focus"]["interfaces"] == {}
+    unrelated = await plugin.prepare_task(task, (), None)
+    assert "review_projections" not in unrelated.metadata
+
+    # Changed source, identical structure: compare succeeds and never launches a browser.
+    write(runtime, adapter + "\n# comment\n")
+    head = commit("same structure")
+    pr = pr.model_copy(update={"head_sha": head})
+    empty = await plugin.prepare_task(task, (), None)
+    assert empty.metadata["review_projections"]["session-release"]["status"] == "empty"
+    assert render.call_count == 3
+
+    # Failure and a corrected implementation at the very same inventory must both be visible.
+    extractor = trusted / "session-release/extract.py"
+    extractor.write_text("raise ValueError('missing contract')")
+    failed = await plugin.prepare_task(task, (), None)
+    assert (
+        failed.action == TaskAction.RUN
+        and failed.metadata["review_projections"]["session-release"]["status"] == "failed"
+    )
+    extractor.write_text((EXAMPLE / ".github/projections/session-release/extract.py").read_text() + "\n# v2\n")
+    recovered = await plugin.prepare_task(task, (), None)
+    result = recovered.metadata["review_projections"]["session-release"]
+    assert (
+        result["status"] == "empty"
+        and result["comparison"] != empty.metadata["review_projections"]["session-release"]["comparison"]
+    )
