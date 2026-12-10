@@ -122,7 +122,7 @@ def test_read_only_projected_dashboard_has_portable_preview_and_no_writes(tmp_pa
     plugin = GitHubReviewerPlugin(config_for(tmp_path, tmp_path / "definitions", **mode))
     module = importlib.import_module("nyanpasu_github_reviewer.plugin")
     forbidden = Mock(side_effect=AssertionError("unexpected external write"))
-    monkeypatch.setattr(module, "publish_image", forbidden)
+    monkeypatch.setattr(module, "publish_attachment", forbidden)
     monkeypatch.setattr(module, "apply_board", forbidden)
     task, request = board_task(
         {
@@ -146,7 +146,7 @@ def test_verified_publication_rechecks_after_upload(tmp_path, monkeypatch):
     verify = Mock(side_effect=[{}, ValueError("review range changed")])
     monkeypatch.setattr(plugin, "_verify_review", verify)
     monkeypatch.setattr(module, "_has_skip_review_label", Mock(return_value=False))
-    monkeypatch.setattr(module, "publish_image", Mock(return_value="https://example.com/image.png"))
+    monkeypatch.setattr(module, "publish_attachment", Mock(return_value="https://example.com/image.png"))
     slate = Mock()
     monkeypatch.setattr(module, "apply_board", slate)
     task, request = board_task(
@@ -170,8 +170,8 @@ def test_publish_projected_board_uses_observed_slate_revision(tmp_path, monkeypa
     module = importlib.import_module("nyanpasu_github_reviewer.plugin")
     monkeypatch.setattr(plugin, "_verify_review", Mock(return_value={}))
     monkeypatch.setattr(module, "_has_skip_review_label", Mock(return_value=False))
-    url = "https://raw.githubusercontent.com/example/assets/commit/foo.png"
-    monkeypatch.setattr(module, "publish_image", Mock(return_value=url))
+    url = "https://github.com/user-attachments/assets/003c187e-6490-459e-81b7-21993500ac5a"
+    monkeypatch.setattr(module, "publish_attachment", Mock(return_value=url))
     slate = Mock(return_value=subprocess.CompletedProcess([], 0, '{"action":"updated"}', ""))
     monkeypatch.setattr(projection_dashboard, "_slate", slate)
     task, request = board_task(
@@ -191,23 +191,26 @@ def test_publish_projected_board_uses_observed_slate_revision(tmp_path, monkeypa
     assert json.loads(kwargs["input_text"])["review_focus"]["architecture_projections"]["graph"]["image"] == url
 
 
-def test_attachment_publication_reuses_the_url_and_keeps_session_out_of_arguments(tmp_path, monkeypatch):
+def test_attachment_publication_reuses_url_for_same_render_and_target(tmp_path, monkeypatch):
     url = "https://github.com/user-attachments/assets/e088409f-7c00-4216-9ada-688212433295"
     image = tmp_path / "animation.png"
     image.write_bytes(b"image")
-    session = tmp_path / "web-session"
-    session.write_text("example-session\n")
-    execute = Mock(return_value=subprocess.CompletedProcess([], 0, url + "\n", ""))
-    monkeypatch.setattr(projection_dashboard.subprocess, "run", execute)
-    config = GitHubReviewerConfig(gh_llm_bin="/bin/gh-llm", gh_env={"GH_TOKEN": "example-api"})
-    assert projection_dashboard.publish_attachment(config, REPO, image, session) == url
-    session.unlink()
-    assert projection_dashboard.publish_attachment(config, REPO, image, session) == url
-    execute.assert_called_once()
-    args, kwargs = execute.call_args
-    assert args[0] == [config.gh_llm_bin, "attachment", "upload", str(image), "--repo", REPO]
-    assert kwargs["env"]["GH_SESSION_TOKEN"] == "example-session"
-    assert kwargs["env"]["GH_TOKEN"] == "example-api"
+    repo = {"id": 10, "permissions": {"push": True}, "archived": False, "disabled": False}
+    api = Mock(side_effect=[repo, {"url": url}, repo, dict(repo, id=20), {"url": url}])
+    monkeypatch.setattr(projection_dashboard, "gh_json", api)
+    env = {"GH_TOKEN": "example-api"}
+    task, _ = board_task({})
+    pr = PullRequestRef.model_validate(task.metadata["pull_request"])
+    for _ in range(3):
+        assert projection_dashboard.publish_attachment(pr, image, env, None) == url
+    uploads = [c for c in api.call_args_list if "POST" in c.args[0]]
+    assert len(uploads) == 2
+    for call, target in zip(uploads, [10, 20], strict=True):
+        args = call.args[0]
+        assert "https://uploads.github.com/user-attachments/assets" in args
+        assert args[args.index("--input") + 1] == str(image)
+        assert f"repository_id={target}" in args and "content_type=image/png" in args
+        assert call.kwargs["env"] == env | {"GH_HOST": "github.com"}
     schema = json.loads((TEMPLATES_DIR / "review.schema.json").read_text())
     validate(
         {"summary": "changed", "image": url},
@@ -215,11 +218,64 @@ def test_attachment_publication_reuses_the_url_and_keeps_session_out_of_argument
     )
 
 
-def test_missing_session_keeps_summary_and_surfaces_upload_failure(tmp_path, monkeypatch):
-    plugin_config = config_for(tmp_path, tmp_path / "definitions").model_dump()
-    plugin_config["repos"][REPO]["projections"]["assets"] = {"session_file": tmp_path / "missing"}
-    plugin = GitHubReviewerPlugin(GitHubReviewerConfig.model_validate(plugin_config))
+@pytest.mark.parametrize(
+    ("parent_id", "is_nested", "visibility", "restricted", "expected"),
+    [
+        (42, False, "PUBLIC", None, 12),
+        (80, True, "PUBLIC", None, 12),
+        (80, False, "PUBLIC", None, 11),
+        (42, False, "PRIVATE", "team/renamed-fork", 12),
+        (42, False, "PRIVATE", "bot/notes", 11),
+    ],
+)
+def test_attachment_fork_before_owned_repo_across_pages(
+    monkeypatch, parent_id, is_nested, visibility, restricted, expected
+):
+    target = {"id": 42, "visibility": visibility.lower(), "permissions": {"push": False}}
+    details = {
+        "databaseId": 11,
+        "viewerPermission": "ADMIN",
+        "visibility": visibility,
+        "isArchived": False,
+        "isDisabled": False,
+    }
+    owned = dict(details, nameWithOwner="bot/notes", owner={"login": "bot"}, parent=None)
+    fork = dict(
+        details,
+        databaseId=12,
+        nameWithOwner="team/renamed-fork",
+        owner={"login": "team"},
+        parent={"databaseId": parent_id, "isFork": is_nested},
+    )
+    excluded = [
+        dict(owned, visibility="INTERNAL"),
+        dict(owned, isArchived=True),
+        dict(fork, isDisabled=True),
+        dict(fork, viewerPermission="MODERATE"),
+    ]
+    pages = [
+        {"data": {"viewer": {"login": "bot", "repositories": {"nodes": nodes}}}}
+        for nodes in (excluded + [owned], [fork])
+    ]
+    api = Mock(side_effect=[target, pages, {"source": {"id": 42}}])
+    monkeypatch.setattr(projection_dashboard, "gh_json", api)
+    assert projection_dashboard._attachment_repository(REPO, {}, restricted) == expected
+    assert "--paginate" in api.call_args_list[1].args[0]
+
+
+def test_private_attachment_requires_matching_fallback_audience(monkeypatch):
+    api = Mock(return_value={"id": 42, "visibility": "private", "permissions": {"push": False}})
+    monkeypatch.setattr(projection_dashboard, "gh_json", api)
+    with pytest.raises(ValueError, match="restricted_fallback"):
+        projection_dashboard._attachment_repository(REPO, {}, None)
+    api.assert_called_once()
+
+
+def test_no_writable_destination_keeps_summary_and_reports_failure(tmp_path, monkeypatch):
+    plugin = GitHubReviewerPlugin(config_for(tmp_path, tmp_path / "definitions"))
     module = importlib.import_module("nyanpasu_github_reviewer.plugin")
+    api = Mock(side_effect=[{"id": 42, "visibility": "public", "permissions": {"push": False}}, []])
+    monkeypatch.setattr(projection_dashboard, "gh_json", api)
     monkeypatch.setattr(plugin, "_verify_review", Mock(return_value={}))
     monkeypatch.setattr(module, "_has_skip_review_label", Mock(return_value=False))
     slate = Mock(return_value={"action": "updated"})
@@ -233,7 +289,7 @@ def test_missing_session_keeps_summary_and_surfaces_upload_failure(tmp_path, mon
     assert slate.call_args.args[-1]["review_focus"]["architecture_projections"] == {
         "graph": {"summary": "Edge changed"}
     }
-    assert not image.with_suffix(".attachment-url").exists()
+    assert not list(tmp_path.glob("*.url"))
 
 
 def test_interface_field_deltas_preserve_json_types():

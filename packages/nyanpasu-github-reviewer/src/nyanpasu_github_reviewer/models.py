@@ -146,14 +146,9 @@ class ProjectionAssets(GitHubReviewerModel):
 
 class AttachmentAssets(GitHubReviewerModel):
     model_config = ConfigDict(extra="forbid")
-    session_file: Path
-
-    @field_validator("session_file")
-    @classmethod
-    def _absolute_file(cls, value: Path) -> Path:
-        if not value.is_absolute():
-            raise ValueError("session_file must be an absolute path to a service secret")
-        return value
+    backend: Literal["github-attachments"]
+    # For a private or internal PR, a maintainer can name a fallback with the same intended audience.
+    restricted_fallback: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 
 class RepoProjections(GitHubReviewerModel):

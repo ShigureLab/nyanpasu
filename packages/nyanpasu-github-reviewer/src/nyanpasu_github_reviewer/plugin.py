@@ -624,10 +624,12 @@ class GitHubReviewerPlugin:
             for name, image in images.items():
                 if isinstance(settings.assets, AttachmentAssets):
                     try:
-                        urls[name] = publish_attachment(config, pr.repo, image, settings.assets.session_file)
-                    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-                        warnings[name] = str(exc)
-                        logger.warning("Projection attachment {} for {}#{}: {}", name, pr.repo, pr.number, exc)
+                        urls[name] = publish_attachment(pr, image, config.gh_env, settings.assets.restricted_fallback)
+                    except (OSError, ValueError, GitHubCommandError, subprocess.TimeoutExpired) as exc:
+                        warnings[name] = exc.stderr.strip() if isinstance(exc, GitHubCommandError) else str(exc)
+                        logger.warning(
+                            "Projection attachment {} for {}#{}: {}", name, pr.repo, pr.number, warnings[name]
+                        )
                 else:
                     urls[name] = publish_image(settings.assets, pr.repo, inventory, name, image, config.gh_env)
         data = board_data(request, results, urls)

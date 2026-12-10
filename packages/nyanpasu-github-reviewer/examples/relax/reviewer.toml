@@ -12,7 +12,5 @@ enabled = [
 ]
 
 [plugins.settings.github_reviewer.repos."redai-studio/Relax".projections.assets]
-# For native comment attachments, replace the two settings below with:
-# session_file = "/run/secrets/reviewer-github-web-session"
-repository = "YOUR-ORG/review-assets"
-branch = "main"
+backend = "github-attachments"
+# To publish commit-pinned files instead, replace backend with repository and branch.

@@ -6,13 +6,11 @@ import base64
 import fcntl
 import hashlib
 import json
-import os
 import re
-import subprocess
 import tempfile
 from copy import deepcopy
 from typing import TYPE_CHECKING
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from nyanpasu_github.gh import GitHubCommandError, gh_json, resolve_branch_sha
 
@@ -103,38 +101,96 @@ def publish_image(assets: ProjectionAssets, repo: str, inventory: dict, name: st
     return f"https://raw.githubusercontent.com/{assets.repository}/{commit}/{path}"
 
 
-def publish_attachment(config: GitHubReviewerConfig, repo: str, file: Path, session_file: Path) -> str:
-    # The renderer gives each repository, comparison range and definition its own immutable directory.
-    # Serialize uploads of the same render across reviewer workers, including board revision retries.
-    cached = file.with_suffix(".attachment-url")
-    with file.with_suffix(".attachment-lock").open("a") as lock:
+_VIEWER_REPOS = """query($endCursor: String) {
+  viewer {
+    login
+    repositories(first: 100, after: $endCursor, affiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER],
+                 orderBy: {field: NAME, direction: ASC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes { databaseId nameWithOwner viewerPermission visibility isArchived isDisabled
+              owner { login } parent { databaseId isFork } }
+    }
+  }
+}"""
+
+
+def _attachment_repository(repo: str, env: dict | None, restricted_fallback: str | None) -> int:
+    target = gh_json(["api", f"repos/{repo}"], env=env)
+    if target["permissions"].get("push") and not (target["archived"] or target["disabled"]):
+        return target["id"]
+    visibility = target["visibility"].upper()
+    if visibility != "PUBLIC" and not restricted_fallback:
+        raise ValueError("set restricted_fallback to a writable repository with the same intended audience")
+    network = target.get("source", target)["id"]
+    fallback = None
+    pages = gh_json(["api", "graphql", "--paginate", "--slurp", "-f", f"query={_VIEWER_REPOS}"], env=env)
+    for page in pages:
+        viewer = page["data"]["viewer"]
+        for candidate in viewer["repositories"]["nodes"]:
+            name = candidate["nameWithOwner"]
+            if (
+                candidate["viewerPermission"] not in {"WRITE", "MAINTAIN", "ADMIN"}
+                or candidate["visibility"] != visibility
+                or candidate["isArchived"]
+                or candidate["isDisabled"]
+                or (visibility != "PUBLIC" and name.casefold() != (restricted_fallback or "").casefold())
+            ):
+                continue
+            parent = candidate["parent"]
+            if parent and parent["databaseId"] in {target["id"], network}:
+                return candidate["databaseId"]
+            if parent and parent["isFork"]:
+                # A nested fork's parent can be another fork anywhere in the same network.
+                fork = gh_json(["api", f"repos/{name}"], env=env)
+                if fork.get("source", {}).get("id") == network:
+                    return candidate["databaseId"]
+            if fallback is None and candidate["owner"]["login"] == viewer["login"]:
+                fallback = candidate["databaseId"]
+    if fallback is None:
+        raise ValueError(f"no writable fork or owned repository suitable for attachments from {repo}")
+    return fallback
+
+
+def publish_attachment(pr: PullRequestRef, file: Path, env: dict | None, restricted_fallback: str | None) -> str:
+    if urlsplit(pr.url).hostname != "github.com":
+        raise ValueError("native attachment upload requires a GitHub.com pull request")
+    env = (env or {}) | {"GH_HOST": "github.com"}
+    target = _attachment_repository(pr.repo, env, restricted_fallback)
+    # Each render has its own immutable directory. Bind reuse to the selected repository as well.
+    cached = file.with_suffix(f".attachment-{target}.url")
+    with cached.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         uploaded = not cached.exists()
         if not uploaded:
             url = cached.read_text().strip()
         else:
-            session = session_file.read_text().strip()
-            if not session:
-                raise ValueError("empty GitHub web session file")
-            result = subprocess.run(
-                [config.gh_llm_bin, "attachment", "upload", str(file), "--repo", repo],
-                env=os.environ | (config.gh_env or {}) | {"GH_SESSION_TOKEN": session},
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=250,
+            data = gh_json(
+                [
+                    "api",
+                    "--method",
+                    "POST",
+                    "https://uploads.github.com/user-attachments/assets",
+                    "--input",
+                    str(file),
+                    "-H",
+                    "Content-Type: application/octet-stream",
+                    "-f",
+                    f"repository_id={target}",
+                    "-f",
+                    f"name={file.name}",
+                    "-f",
+                    "content_type=image/png",
+                ],
+                env=env,
+                timeout=180,
             )
-            if result.returncode:
-                raise ValueError(
-                    "gh-llm attachment upload failed; check the installed uploader, bot session and repository access"
-                )
-            url = result.stdout.strip()
+            url = data.get("url") or ""
         if not re.fullmatch(
             r"https://github\.com/user-attachments/assets/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", url
         ):
             raise ValueError("unexpected GitHub image attachment URL")
         if uploaded:
-            pending = cached.with_suffix(".attachment-url.tmp")
+            pending = cached.with_suffix(".tmp")
             pending.write_text(url)
             pending.replace(cached)
         return url
