@@ -18,6 +18,7 @@ class TokenPrice:
 # USD per million text tokens. OpenAI Standard API rates with 30-minute cache writes.
 # https://developers.openai.com/api/docs/pricing
 OPENAI_PRICES = {
+    "gpt-6.3-astra": TokenPrice(input=8, cached_input=0.4, cache_write=10, output=40),
     "gpt-6.2-astra": TokenPrice(input=8, cached_input=0.4, cache_write=10, output=40),
     "gpt-6.2-sol": TokenPrice(input=2, cached_input=0.1, cache_write=2.5, output=10),
     "gpt-6-astra": TokenPrice(input=10, cached_input=1, cache_write=12.5, output=50),
