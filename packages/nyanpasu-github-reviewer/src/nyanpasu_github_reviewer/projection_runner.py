@@ -8,10 +8,13 @@ import json
 import re
 import subprocess
 import tempfile
+from collections import defaultdict
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import quote, unquote
+
+from nyanpasu_github_reviewer.models import PYTHON_GRAPHS
 
 if TYPE_CHECKING:
     from nyanpasu.config import NyanpasuConfig
@@ -29,8 +32,10 @@ def _run(args: list[str], cwd: Path) -> str:
     return proc.stdout
 
 
-def _render(checkout: Path, comparison: Path, output: Path) -> None:
+def _render(checkout: Path, comparison: Path, output: Path, *, python_graph: bool = False) -> None:
     frames = checkout.parent / "frames"
+    # Module and call graphs need more room. Limit the number of browser captures per review.
+    width, height, fps = (1100, 610, 5) if python_graph else (900, 470, 10)
     _run(
         [
             "projections",
@@ -42,15 +47,15 @@ def _render(checkout: Path, comparison: Path, output: Path) -> None:
             "--frames",
             str(frames),
             "--fps",
-            "10",
+            str(fps),
             "--focus",
             "all",
             "--frame",
             "card",
             "--width",
-            "900",
+            str(width),
             "--height",
-            "470",
+            str(height),
             "--fit",
         ],
         checkout,
@@ -184,6 +189,78 @@ def _facts(document: dict, projection: Projection, repo: str, inventory: dict) -
     return result
 
 
+def _python_bundle(settings: RepoProjections, projection: Projection) -> dict[str, tuple[bytes, int]]:
+    if projection.section != "architecture":
+        raise ValueError(f"{projection.id} requires the architecture section")
+    script = ".github/projections/python_graph.py"
+    definition = {
+        "id": projection.id,
+        "title": PYTHON_GRAPHS[projection.id],
+        "extractor": {"sources": [script], "access": "files", "command": ["python3", script]},
+        "inputs": {
+            "graph": projection.id,
+            "paths": projection.paths,
+            "roots": settings.python_roots,
+            "ignore": settings.python_ignore,
+        },
+        "renderer": "graph",
+    }
+    return {
+        f"{projection.id}.json": (json.dumps(definition).encode(), 0o644),
+        "python_graph.py": (Path(__file__).with_name("python_graph.py").read_bytes(), 0o644),
+    }
+
+
+def _python_preview(checkout: Path, name: str, document: dict, preview: Path) -> dict:
+    """Keep both endpoints of changed edges and the links between them, on both sides."""
+    sides = {side: document[side]["extraction"] for side in ("before", "after")}
+    edges = {side: {edge["id"]: edge for edge in graph["relationships"]} for side, graph in sides.items()}
+    nodes = set()
+    groups = defaultdict(list)
+    for change in document["comparison"]["changes"]:
+        if change["collection"] != "relationships" or change["status"] == "unchanged":
+            continue
+        for side, verb in (("before", "移除"), ("after", "新增")):
+            for key in change[side]:
+                edge = edges[side][key]
+                nodes.update((edge["from"], edge["to"]))
+                groups[verb, edge["kind"], edge["to"]].append(edge["from"])
+    if not nodes:
+        return {"status": "empty"}
+
+    args = ["projections", "compare", "-p", name, "--json"]
+    for side, graph in sides.items():
+        focused = {
+            **graph,
+            "entities": [node for node in graph["entities"] if node["id"] in nodes],
+            "relationships": [edge for edge in graph["relationships"] if edge["from"] in nodes and edge["to"] in nodes],
+        }
+        path = checkout.parent / f"{side}.json"
+        path.write_text(json.dumps(focused))
+        args.extend([f"--{side}-extraction", str(path)])
+    raw = _run(args, checkout)
+    preview.write_text(raw)
+    return {
+        "status": "changed",
+        "changes": sum(map(len, groups.values())),
+        "steps": len(json.loads(raw)["comparison"]["steps"]),
+        "summary": _python_summary(groups),
+    }
+
+
+def _python_summary(groups: dict[tuple[str, str, str], list[str]]) -> str:
+    labels = {"imports": ("模块", "依赖"), "calls": ("调用方", "调用"), "inherits": ("类", "继承关系")}
+    descriptions = []
+    for (verb, kind, target), sources in sorted(groups.items(), key=lambda item: -len(item[1]))[:3]:
+        unit, relation = labels[kind]
+        subject = f"{sources[0]} " if len(sources) == 1 else f"{len(sources)} 个{unit}"
+        descriptions.append(f"{subject}{verb}了对 {target} 的{relation}")
+    summary = "，".join(descriptions)
+    if len(groups) > len(descriptions):
+        summary += f" 等 {len(groups)} 组变更"
+    return summary + "。"
+
+
 def _compare(
     repo: str,
     source: Path,
@@ -192,6 +269,8 @@ def _compare(
     bundle: dict[str, tuple[bytes, int]],
     cache: Path,
     implementation: str,
+    *,
+    python_graph: bool,
 ) -> dict:
     base, head = inventory["merge_base_sha"], inventory["head_sha"]
     identity = [repo, base, head, projection.model_dump(mode="json"), implementation]
@@ -225,14 +304,20 @@ def _compare(
                 "--workspace",
                 "none",
             ]
-            if projection.trust:
+            if projection.trust or python_graph:
                 args.append("--trust")
             raw = _run(args, checkout)
             comparison = product / "comparison.json"
             comparison.write_text(raw)
-            facts = _facts(json.loads(raw), projection, repo, inventory)
+            document = json.loads(raw)
+            preview = comparison
+            if python_graph:
+                preview = scratch / "preview.json"
+                facts = _python_preview(checkout, projection.id, document, preview)
+            else:
+                facts = _facts(document, projection, repo, inventory)
             if projection.section == "architecture" and facts["status"] == "changed":
-                _render(checkout, comparison, product / "animation.png")
+                _render(checkout, preview, product / "animation.png", python_graph=python_graph)
                 facts["image"] = str(dest / "animation.png")
             (product / "result.json").write_text(json.dumps(facts, ensure_ascii=False))
             try:
@@ -264,29 +349,38 @@ def compare_projections(
     paths = [file["path"] for file in inventory["files"]]
     if inventory.get("path_encoding") == "percent":
         paths = [unquote(path, errors="surrogateescape") for path in paths]
-    bundle = {}
-    implementation = ""
+    external = None
+    version = ""
     for projection in settings.enabled:
         result = {"section": projection.section, "status": "unmatched"}
         if any(fnmatchcase(path, pattern) for path in paths for pattern in projection.paths):
             try:
-                if not implementation:
-                    # Hash and execute the same bytes, including any shared helpers or custom renderer.
-                    bundle = _trusted_files(settings.definitions, source, config.worktrees_dir)
-                    digests = [
-                        (name, mode, hashlib.sha256(content).hexdigest()) for name, (content, mode) in bundle.items()
-                    ]
-                    implementation = json.dumps(
-                        [CACHE_VERSION, _run(["projections", "--version"], cache.parent), digests]
+                if external is None:
+                    external = (
+                        _trusted_files(settings.definitions, source, config.worktrees_dir)
+                        if settings.definitions
+                        else {}
                     )
+                python_graph = projection.id in PYTHON_GRAPHS and f"{projection.id}.json" not in external
+                bundle = _python_bundle(settings, projection) if python_graph else external
+                # Hash and execute the same bytes. Packaged graphs run in isolation from external definitions.
+                version = version or _run(["projections", "--version"], cache.parent)
+                digests = [
+                    (name, mode, hashlib.sha256(content).hexdigest()) for name, (content, mode) in bundle.items()
+                ]
+                implementation = json.dumps([CACHE_VERSION, version, digests])
                 definition = json.loads(bundle.get(f"{projection.id}.json", (b"{}", 0))[0])
                 if not isinstance(definition, dict) or definition.get("id") != projection.id:
                     raise ValueError(f"trusted definition {projection.id}.json is missing")
-                if projection.trust:
+                if projection.trust or python_graph:
                     extractor = definition.get("extractor")
                     if not isinstance(extractor, dict) or extractor.get("access") != "files":
                         raise ValueError("trusted execution requires a file-only custom extractor")
-                result.update(_compare(repo, source, inventory, projection, bundle, cache, implementation))
+                result.update(
+                    _compare(
+                        repo, source, inventory, projection, bundle, cache, implementation, python_graph=python_graph
+                    )
+                )
             except (OSError, ValueError, KeyError, IndexError, subprocess.TimeoutExpired) as exc:
                 result.update(status="failed", error=str(exc))
         results[projection.id] = result

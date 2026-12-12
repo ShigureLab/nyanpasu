@@ -12,7 +12,7 @@ from nyanpasu_github.models import (
     as_str_tuple,
     repo_configs_from_settings,
 )
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 
 class ReviewAction(StrEnum):
@@ -151,17 +151,35 @@ class AttachmentAssets(GitHubReviewerModel):
     restricted_fallback: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 
+PYTHON_GRAPHS = {"python-imports": "Python 跨包依赖", "python-calls": "Python 跨模块调用与继承"}
+
+
 class RepoProjections(GitHubReviewerModel):
-    definitions: Path
+    definitions: Path | None = None
     enabled: tuple[Projection, ...]
     assets: ProjectionAssets | AttachmentAssets | None = None
+    python_roots: tuple[str, ...] = Field(default=(".",), min_length=1)
+    python_ignore: tuple[str, ...] = ()
 
     @field_validator("definitions")
     @classmethod
-    def _absolute_directory(cls, path: Path) -> Path:
-        if not path.is_absolute():
+    def _absolute_directory(cls, path: Path | None) -> Path | None:
+        if path is not None and not path.is_absolute():
             raise ValueError("definitions must be a trusted absolute directory outside PR worktrees")
         return path
+
+    @field_validator("python_roots")
+    @classmethod
+    def _source_roots(cls, roots: tuple[str, ...]) -> tuple[str, ...]:
+        if any(not root or Path(root).is_absolute() or ".." in Path(root).parts for root in roots):
+            raise ValueError("python_roots must be repository-relative source directories")
+        return tuple(Path(root).as_posix() for root in roots)
+
+    @model_validator(mode="after")
+    def _check_definitions(self):
+        if self.definitions is None and any(item.id not in PYTHON_GRAPHS for item in self.enabled):
+            raise ValueError("provide definitions for external projections")
+        return self
 
     @field_validator("enabled")
     @classmethod

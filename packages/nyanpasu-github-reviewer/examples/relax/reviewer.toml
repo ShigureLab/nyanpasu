@@ -5,7 +5,10 @@ base_branches = ["main"]
 
 [plugins.settings.github_reviewer.repos."redai-studio/Relax".projections]
 definitions = "/srv/trusted/relax/.github/projections"
+python_ignore = ["relax.utils.logging_utils"]
 enabled = [
+  { id = "python-imports", section = "architecture", paths = ["relax/*.py"] },
+  { id = "python-calls", section = "architecture", paths = ["relax/*.py"] },
   { id = "session-release", section = "architecture", paths = ["relax/agentic/session/service.py", "relax/agentic/pipeline/runtime.py"], trust = true },
   { id = "relax-cli", section = "cli", paths = ["relax/utils/arguments.py"], trust = true },
   { id = "relax-env", section = "env", paths = ["relax/utils/env.py"], trust = true },

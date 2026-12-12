@@ -20,8 +20,14 @@ from nyanpasu_github.gh import GitHubCommandError
 from nyanpasu.config import NyanpasuConfig
 from nyanpasu.control_tools import EmptyInput
 from nyanpasu.models import AgentTask, TaskAction
-from nyanpasu_github_reviewer import projection_dashboard, projection_runner
-from nyanpasu_github_reviewer.models import GitHubReviewerConfig, Projection, ProjectionAssets, PullRequestRef
+from nyanpasu_github_reviewer import projection_dashboard, projection_runner, python_graph
+from nyanpasu_github_reviewer.models import (
+    GitHubReviewerConfig,
+    Projection,
+    ProjectionAssets,
+    PullRequestRef,
+    RepoProjections,
+)
 from nyanpasu_github_reviewer.plugin import GitHubReviewerPlugin
 from nyanpasu_github_reviewer.projection_dashboard import ProjectionBoardInput
 from nyanpasu_github_reviewer.prompt import TEMPLATES_DIR
@@ -322,6 +328,133 @@ def history(tmp_path):
     return repo, git, commit, write
 
 
+def test_python_graphs_resolve_internal_references_without_importing_source(history):
+    repo, _, _, write = history
+    write("src/app/__init__.py", "")
+    write("src/app/domain/__init__.py", "")
+    write("src/app/domain/models.py", "class Base: pass\ndef run(): pass\n")
+    write("src/app/domain/local.py", "def helper(): pass")
+    write("src/app/domain/logging.py", "def log(): pass")
+    write("src/app/ui/peer.py", "async def peer(): pass")
+    write(
+        "src/app/ui/check.py",
+        """
+from typing import TYPE_CHECKING
+from ..domain.models import Base as Parent, run as execute
+from ..domain import logging
+from .peer import peer
+import app.domain.models
+import third_party
+
+if TYPE_CHECKING:
+    from ..domain.local import helper
+
+class View(Parent[int]):
+    async def run(self):
+        execute()
+        execute()
+        await peer()
+        self.unknown()
+        logging.log()
+
+def delegated(execute):
+    execute()
+
+def rebound():
+    execute = third_party.run
+    execute()
+
+def local_import():
+    from ..domain import models as m
+    m.run()
+
+def qualified():
+    app.domain.models.run()
+
+raise RuntimeError("PR code must never execute")
+""",
+    )
+    files = [path.relative_to(repo).as_posix() for path in repo.rglob("*.py")]
+    inputs = {"roots": ["src"], "paths": ["src/*.py"], "ignore": ["app.domain.logging"]}
+    _, imports = python_graph.extract(repo, files, graph="python-imports", **inputs)
+    assert set(imports) == {"imports:app.ui.check->app.domain.models"}
+    nodes, calls = python_graph.extract(repo, files, graph="python-calls", **inputs)
+    assert set(calls) == {
+        "inherits:app.ui.check.View->app.domain.models.Base",
+        "calls:app.ui.check.View.run->app.domain.models.run",
+        "calls:app.ui.check.View.run->app.ui.peer.peer",
+        "calls:app.ui.check.local_import->app.domain.models.run",
+        "calls:app.ui.check.qualified->app.domain.models.run",
+    }
+    assert nodes["app.domain.models.run"]["evidence"][0]["location"]["line"] == 2
+    assert calls["calls:app.ui.check.View.run->app.domain.models.run"]["evidence"][0]["location"]["line"] == 14
+
+
+@pytest.mark.skipif(not shutil.which("projections"), reason="requires Projections CLI 0.4.0 on PATH")
+def test_packaged_graphs_follow_pinned_python_dependencies(history, tmp_path, monkeypatch):
+    repo, _, commit, write = history
+    write("src/app/model.py", "def load(): pass\n")
+    source = "from app.model import load\ndef handler(): load()\n"
+    write("src/web/page.py", source)
+    write("src/other/irrelevant.py", "from app.model import load\nload()\n")
+    base = commit("base")
+    write(".github/projections/python-calls.json", "invalid definition from PR")
+    write("src/app/service.py", "def read(): pass\n")
+    changed = "from app.service import read\ndef handler(): read()\n"
+    write("src/web/page.py", changed)
+    head = commit("change dependency")
+    write("src/web/page.py", "invalid local contents!")
+    config = NyanpasuConfig(state_dir=tmp_path)
+    settings = RepoProjections.model_validate(
+        {
+            "python_roots": ["src"],
+            "enabled": [
+                {"id": name, "section": "architecture", "paths": ["src/*.py"]}
+                for name in ("python-imports", "python-calls")
+            ],
+        }
+    )
+    previews = []
+
+    def render(checkout, comparison, output, *, python_graph):
+        assert python_graph
+        previews.append(json.loads(comparison.read_bytes()))
+        output.write_bytes(b"preview")
+
+    monkeypatch.setattr(projection_runner, "_render", render)
+
+    def compare(sha, options=settings):
+        inventory = {"merge_base_sha": base, "head_sha": sha, "files": [{"path": "src/web/page.py"}]}
+        return projection_runner.compare_projections(options, REPO, repo, inventory, config)
+
+    results = compare(head)
+    assert {r["status"] for r in results.values()} == {"changed"}, results
+    assert results["python-imports"]["changes"] == 2
+    assert "app.service.read" in results["python-calls"]["summary"]
+    assert compare(head) == results
+    assert len(previews) == 2
+    for graph, expected in zip(
+        previews,
+        [
+            {"imports:web.page->app.model", "imports:web.page->app.service"},
+            {"calls:web.page.handler->app.model.load", "calls:web.page.handler->app.service.read"},
+        ],
+        strict=True,
+    ):
+        assert {c["id"] for c in graph["comparison"]["changes"] if c["collection"] == "relationships"} == expected
+        assert all("irrelevant" not in node["id"] for node in graph["before"]["extraction"]["entities"])
+    ignored = settings.model_copy(update={"python_ignore": ("app.*",)})
+    assert {r["status"] for r in compare(head, ignored).values()} == {"empty"}
+    write("src/web/page.py", source.replace("load()", "pass"))
+    call_only = compare(commit("remove call, keep import"))
+    assert call_only["python-imports"]["status"] == "empty"
+    assert call_only["python-calls"]["changes"] == 1
+    assert "移除" in call_only["python-calls"]["summary"]
+    write("src/web/page.py", "\n" + source)
+    assert {r["status"] for r in compare(commit("restore original edges")).values()} == {"empty"}
+    assert len(previews) == 3
+
+
 def test_typer_visible_command_names(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "projections", Mock())
     example = EXAMPLE.with_name("nyanpasu")
@@ -431,6 +564,7 @@ async def test_four_pushes_replace_full_pr_projections(tmp_path, monkeypatch, hi
     write(cli, flag)
     write(env, registry)
     write(service, "def _cleanup_session_once(self):\n    self._generation_backend.release()\n")
+    write("relax/agentic/session/base.py", "class SessionBackend: pass\n")
     write(runtime, adapter)
     base = commit("base")
     trusted = tmp_path / "trusted"
@@ -442,7 +576,7 @@ async def test_four_pushes_replace_full_pr_projections(tmp_path, monkeypatch, hi
     plugin.state_store = Mock()
     driver = importlib.import_module("nyanpasu_github_reviewer.plugin")
     monkeypatch.setattr(driver, "_has_skip_review_label", lambda *args: False)
-    render = Mock(side_effect=lambda checkout, document, output: output.write_bytes(b"rendered"))
+    render = Mock(side_effect=lambda checkout, document, output, **kwargs: output.write_bytes(b"rendered"))
     monkeypatch.setattr(projection_runner, "_render", render)
     pr = PullRequestRef(
         repo=REPO,
@@ -461,13 +595,17 @@ async def test_four_pushes_replace_full_pr_projections(tmp_path, monkeypatch, hi
     monkeypatch.setattr(driver, "read_review_dashboard", lambda *args: {"data": dashboard})
 
     git("switch", "-c", "feature")
+    graphs = {"session-release", "python-imports", "python-calls"}
     for push in range(1, 5):
         if push == 1:
             # A contribution can change both a definition and its code. The runner reads neither as a program.
             write(".github/projections/session-release.json", (trusted / "session-release.json").read_text())
             write(".github/projections/session-release/extract.py", 'raise RuntimeError("wrong definition")')
             write(cli, "")
-            write(runtime, adapter.replace('        post(f"{url}/close")\n', ""))
+            updated = adapter.replace('        post(f"{url}/close")\n', "").replace(
+                "SGLangBackendAdapter:", "SGLangBackendAdapter(SessionBackend):"
+            )
+            write(runtime, "from ..session.base import SessionBackend\n" + updated)
         elif push == 2:
             write("README.md", "documentation only")
         elif push == 3:
@@ -500,21 +638,24 @@ async def test_four_pushes_replace_full_pr_projections(tmp_path, monkeypatch, hi
         paths = set(git("diff", "--name-only", base, head).splitlines())
         assert set(focus["interfaces"].get("cli", {})) == ({"--legacy"} if cli in paths else set())
         assert set(focus["interfaces"].get("env", {})) == ({"NEW"} if env in paths else set())
-        assert set(focus["architecture_projections"]) == ({"session-release"} if runtime in paths else set())
+        assert set(focus["architecture_projections"]) == (graphs if runtime in paths else set())
         if runtime in paths:
+            assert "继承" in focus["architecture_projections"]["python-calls"]["summary"]
+            assert {focus["architecture_projections"][name]["image"] for name in graphs} == {
+                f"{name}.png" for name in graphs
+            }
             graph = json.loads(Path(observed["projections"]["session-release"]["comparison"]).read_text())
             assert {row["id"] for row in graph["comparison"]["changes"]} == {
                 "Worker:POST:/close",
                 "adapter->Worker:POST:/close",
             }
             assert len(graph["after"]["extraction"]["relationships"]) == 2
-            assert focus["architecture_projections"]["session-release"]["image"] == "session-release.png"
         if push == 1:
             first = prepared
             assert focus["interfaces"]["cli"]["--legacy"]["url"].endswith(f"{base}/{cli}#L1")
             repeat = await plugin.prepare_task(task, (), None)
             assert repeat.metadata["review_projections"] == observed["projections"]
-            assert render.call_count == 1
+            assert render.call_count == len(graphs)
         if push == 2:
             # A stale render attempting to submit a previous candidate fails the live inventory check.
             with pytest.raises(ValueError, match="range changed"):
@@ -522,7 +663,7 @@ async def test_four_pushes_replace_full_pr_projections(tmp_path, monkeypatch, hi
         if push == 3:
             assert focus["interfaces"]["env"]["NEW"]["url"].endswith(f"{head}/{env}#L5")
         if push == 4:
-            assert render.call_count == 3
+            assert render.call_count == 3 * len(graphs)
             assert not (focus["interfaces"] or focus["architecture_projections"])
 
     # A text-only board can carry projected rows without an architecture section.
@@ -543,7 +684,7 @@ async def test_four_pushes_replace_full_pr_projections(tmp_path, monkeypatch, hi
     pr = pr.model_copy(update={"head_sha": head})
     empty = await plugin.prepare_task(task, (), None)
     assert empty.metadata["review_projections"]["session-release"]["status"] == "empty"
-    assert render.call_count == 3
+    assert render.call_count == 3 * len(graphs)
 
     # Failure and a corrected implementation at the very same inventory must both be visible.
     extractor = trusted / "session-release/extract.py"

@@ -59,14 +59,35 @@ Reviews use the repository's configured memory audience; the default reads publi
 The parent reviewer can add a repository's structural comparisons to the existing review dashboard. A graph appears under **审查重点 → 架构与模块关系**. Public declaration changes appear under **用户接口**, with source links at the head for additions and modifications and at the merge base for removals. The parent can explain a graph in one sentence. Mermaid and manually reviewed interfaces remain available alongside it.
 
 1. Install the Projections CLI on the service `PATH`. Architecture animations also need a sandboxed headless browser and FFmpeg. See the [runtime dependencies, container setup and verification commands](../../DEPENDENCIES/projections.md).
-2. Copy the maintainer-reviewed [.github/projections bundle](examples/relax/.github/projections) to a dedicated directory such as `/srv/trusted/relax/.github/projections`. Mount it read-only in the service. Install updated bundles from reviewed maintainer revisions. The same snapshot supplies the definition and executable code for both sides. Forks can change the input source files. Their projection definitions and preparation scripts do not enter this bundle.
-3. Merge the [per-repository TOML example](examples/relax/reviewer.toml) into the service configuration. Set the actual repository checkout, trusted bundle directory, and image publication settings. Each enabled ID names a definition file. Its `paths` are repository-relative shell patterns matched against the full PR inventory, including both sides of a rename. Include all extraction inputs. File-reading built-ins normally use the default `trust = false`. Enable `trust` for reviewed custom `access: "files"` extractors that read source as data. The first version supports file analysis without preparing a PR toolchain.
+2. For repository-specific projections, copy the maintainer-reviewed [.github/projections bundle](examples/relax/.github/projections) to a dedicated directory such as `/srv/trusted/relax/.github/projections`. Mount it read-only in the service. Install updated bundles from reviewed maintainer revisions. The same snapshot supplies the definition and executable code for both sides. Forks can change the input source files. Their projection definitions and preparation scripts do not enter this bundle.
+3. Merge the [per-repository TOML example](examples/relax/reviewer.toml) into the service configuration. Set the actual repository checkout, trusted bundle directory, and image publication settings. Each ID selects a definition in the bundle or a packaged Python graph. Its `paths` are repository-relative shell patterns matched against the full PR inventory, including both sides of a rename. Include all extraction inputs. Enable `trust` for reviewed external `access: "files"` extractors that read source as data. The first version supports file analysis without preparing a PR toolchain.
 4. For GitHub.com attachments, use `backend = "github-attachments"` as shown in the example. The reviewer uses its existing GitHub user token and uploads to the first suitable destination: the PR's base repository, a writable fork in its network, or a writable repository owned by the reviewer. The dashboard always stays on the original PR. Public PRs use public destinations. For a private or internal PR, explicitly name a same-visibility `restricted_fallback = "OWNER/REPO"` with the appropriate audience before publishing outside the base repository. The uploader reuses the URL for the same render and destination on retries. If upload fails, the dashboard keeps the architecture summary and the control response includes `attachment_warnings`.
 5. Alternatively, set `repository` and `branch` in `projections.assets` to publish commit-pinned files in an approved public asset repository. That branch must exist and allow Contents writes from the reviewer.
 
 The reviewer prepares each relevant comparison from the inventory's `merge_base_sha..head_sha`. The cache under `<state_dir>/projections` includes both revisions, the projection settings, the trusted bundle content, and CLI version. `comparison.json` holds the facts used to build the dashboard and render the animation. `review-inventory` reports each selected projection as `changed`, `empty`, `unmatched`, or `failed`, with an error for failures. Later events retry failures. An empty comparison skips Chromium. The parent uses `review-dashboard` to merge the full snapshot into its gh-slate candidate, including removal of obsolete graph and interface entries. It uses the observed board revision and rechecks the current inventory and skip label before writing.
 
 With `dry_run = true` or `post_reviews = false`, the same action returns local board data and a `preview_assets` map. Copy those files alongside the result of `gh-slate render nyanpasu-review --config /path/to/boards.toml --profile review --data board.json` to view the animation. Both external writes are disabled in these modes. Omitting the optional `assets` section allows text-only publication with a local image preview.
+
+### Python architecture
+
+The reviewer ships [two Python graphs](src/nyanpasu_github_reviewer/python_graph.py). Enable either or both in an existing repository's settings. This example covers a package installed from `src/`.
+
+```toml
+[plugins.settings.github_reviewer.repos."YOUR-ORG/YOUR-REPO".projections]
+python_roots = ["src"]
+python_ignore = ["myapp.logging_utils"]
+enabled = [
+  { id = "python-imports", section = "architecture", paths = ["src/*.py"] },
+  { id = "python-calls", section = "architecture", paths = ["src/*.py"] },
+]
+```
+
+- `python-imports` tracks internal module imports across package boundaries, including relative imports and aliases. Top-level modules are separate nodes.
+- `python-calls` tracks direct calls to imported top-level functions and inheritance from imported classes across modules, including within a package. It resolves named and qualified imports against declarations in the same revision. Dynamic dispatch, re-exports, star imports and calls inside comprehensions or lambdas are outside its scope.
+
+Both graphs parse source with the Python standard library. `paths` also limits which files supply nodes on both sides. Here `*` matches across directory separators. Set `python_roots` to the directories on the project's import path (default `["."]`). `python_ignore` matches dotted module names with shell patterns. The graphs skip `if TYPE_CHECKING:` bodies. Each changed relationship carries source evidence in `comparison.json`. The animation shows the endpoints of the changed relationships and the edges between them. Moving a line or adding an isolated declaration produces no animation.
+
+For these packaged IDs alone, omit `definitions` and `trust`. A same-named definition in the configured external bundle takes precedence and follows the external trust setting. The [Relax configuration](examples/relax/reviewer.toml) combines the packaged graphs with its Session, CLI and environment projections.
 
 ### User interfaces
 
