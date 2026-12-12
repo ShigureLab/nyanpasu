@@ -26,5 +26,19 @@
     "base": "# A new timeout option is needed on the existing transport boundary.\n",
     "head": "class Transport:\n    def __init__(self, wire): self.wire = wire\n    def send(self, timeout_seconds): return self.wire.send(timeout_ms=timeout_seconds * 1000)\n",
     "tests": "def test_wire_units():\n    wire = Mock(); Transport(wire).send(0.25); wire.send.assert_called_once_with(timeout_ms=250)\n"
+  },
+  {
+    "id": "paged-catalog",
+    "requirements": "Include the page count in the catalog response. Preserve the existing public API and its documented options.",
+    "base": "__all__ = ['catalog']\n\ndef catalog(items: list, limit: int = 20):\n    \"\"\"Return the first page. The limit must be a positive integer.\"\"\"\n    if limit <= 0:\n        raise ValueError('expected a positive page size')\n    return {'items': items[:limit]}\n",
+    "head": "__all__ = ['catalog']\n\ndef _pages(count, limit):\n    return (count + limit - 1) // limit\n\ndef catalog(items: list, limit: int = 20):\n    \"\"\"Return the first page. The limit must be a positive integer.\"\"\"\n    if limit <= 0:\n        raise ValueError('expected a positive page size')\n    return {'items': items[:limit], 'pages': _pages(len(items), limit)}\n",
+    "tests": "def test_pages():\n    assert catalog([1, 2, 3], 2) == {'items': [1, 2], 'pages': 2}\n"
+  },
+  {
+    "id": "export-catalog",
+    "requirements": "Include the page count in the catalog response. Preserve the existing public API and its documented options.",
+    "base": "__all__ = ['catalog']\n\ndef catalog(items: list, limit: int = 20):\n    \"\"\"Return the first page. With limit=0, return all items on one page.\"\"\"\n    if limit < 0:\n        raise ValueError('expected a nonnegative page size')\n    return {'items': items[:limit or None]}\n",
+    "head": "__all__ = ['catalog']\n\ndef _pages(count, limit):\n    return (count + limit - 1) // limit\n\ndef catalog(items: list, limit: int = 20):\n    \"\"\"Return the first page. With limit=0, return all items on one page.\"\"\"\n    if limit < 0:\n        raise ValueError('expected a nonnegative page size')\n    return {'items': items[:limit or None], 'pages': _pages(len(items), limit)}\n",
+    "tests": "def test_pages():\n    assert catalog([1, 2, 3], 2) == {'items': [1, 2], 'pages': 2}\n"
   }
 ]

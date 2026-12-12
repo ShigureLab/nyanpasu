@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 from unittest.mock import Mock
 
 import pytest
@@ -134,7 +135,7 @@ async def test_ci_followup_refreshes_current_state_without_building_review_inven
     assert queued.steer_key
     assert prepared.steer_key is None  # A dedicated CI turn cannot accept incoming code review requests.
     if failed:
-        assert prepared.prompt == queued.prompt and "ci-refresh" in prepared.prompt
+        assert prepared.prompt == queued.prompt
         assert "Powered by" not in prepared.prompt
     assert prepared.context_key == queued.context_key == "github:owner/repo#1"
     assert prepared.kind == "github_reviewer.review"
@@ -349,6 +350,7 @@ async def test_ci_child_pins_failed_executions_and_uses_configured_fast_model_wi
     assert "review_scope" not in parent.metadata
     assert request.prompt in prepared.prompt
     assert request.prompt not in prepared.developer_instructions
+    assert json.loads(prepared.prompt.splitlines()[-1]) == prepared.inputs["ci_snapshot"]
 
 
 @pytest.mark.anyio

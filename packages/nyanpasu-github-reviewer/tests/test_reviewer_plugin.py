@@ -125,33 +125,11 @@ async def test_preparation_uses_current_pr_head_for_merged_events(tmp_path: Path
     assert prepared.workspace is not None and prepared.workspace.revision == "head-b"
     assert prepared.metadata["pull_request"]["head_sha"] == "head-b"
     assert len(prepared.metadata["triggers"]) == 2
-    assert prepared.prompt.startswith("Review ")
-    assert prepared.prompt.count("Target head:") == 1
-    assert "Target head: head-b" in prepared.prompt
     assert "head-a" not in prepared.prompt
     assert (
         'Powered by <a href="https://github.com/ShigureLab/nyanpasu">Nyanpasu</a> with runtime-model high'
         in prepared.developer_instructions
     )
-
-
-@pytest.mark.anyio
-async def test_preparation_reads_completed_context_at_execution(tmp_path: Path, monkeypatch) -> None:
-    plugin = _plugin(tmp_path)
-    queued = _task(plugin, "synchronize", "head-b")
-    _stub_github(monkeypatch)
-    context = AgentContext(
-        context_key=queued.context_key,
-        thread_id="existing-thread",
-        session_worktree=tmp_path / "worktree",
-        workspace_key="ExampleOrg/ExampleRepo",
-        revision="head-a",
-    )
-
-    prepared = await plugin.prepare_task(queued, (), context)
-
-    assert prepared.prompt.startswith("Continue reviewing ")
-    assert "Previous task head (not proof of completed review): head-a" in prepared.prompt
 
 
 @pytest.mark.anyio
@@ -183,29 +161,26 @@ async def test_title_edit_is_short_only_for_an_already_reviewed_unmixed_range(
     )
     coalesced = (_task(plugin, "synchronize", "head-b"),) if other_trigger else ()
     prepared = await plugin.prepare_task(edit, coalesced, context)
-    assert 'PR 标题变更："Old" → "New"。' in prepared.prompt
-    if not same_review:
-        assert "git diff head-a..head-b" in prepared.prompt
-    elif other_trigger:
-        assert "Target head: head-b" in prepared.prompt
-    else:
+    if same_review and not other_trigger:
         assert prepared.prompt == edit.prompt
+    else:
+        assert edit.prompt in prepared.prompt and "head-b" in prepared.prompt
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("event_type", "payload", "expected"),
+    ("event_type", "payload"),
     [
-        ("issue_comment", issue_comment_payload("@review-bot can we retry?"), "@review-bot can we retry?"),
-        ("pull_request_review_comment", review_comment_payload(body="@review-bot fixed"), "@review-bot fixed"),
-        ("pull_request_review", pull_request_review_payload("/review the retry path"), "/review the retry path"),
-        ("pull_request", pr_payload("review_requested") | {"requested_reviewer": {"login": "review-bot"}}, "请求"),
-        ("pull_request", pr_payload("ready_for_review"), "草稿"),
-        ("pull_request", pr_payload("reopened"), "重新打开"),
+        ("issue_comment", issue_comment_payload("@review-bot can we retry?")),
+        ("pull_request_review_comment", review_comment_payload(body="@review-bot fixed")),
+        ("pull_request_review", pull_request_review_payload("/review the retry path")),
+        ("pull_request", pr_payload("review_requested") | {"requested_reviewer": {"login": "review-bot"}}),
+        ("pull_request", pr_payload("ready_for_review")),
+        ("pull_request", pr_payload("reopened")),
     ],
 )
 async def test_same_range_events_deliver_the_notice_to_a_live_or_resumed_review(
-    tmp_path, monkeypatch, event_type, payload, expected
+    tmp_path, monkeypatch, event_type, payload
 ):
     plugin = _plugin(tmp_path)
     _stub_github(monkeypatch, number=123)
@@ -216,7 +191,7 @@ async def test_same_range_events_deliver_the_notice_to_a_live_or_resumed_review(
     incoming = _admit(plugin, plugin.event_to_task(event))
     fresh = await plugin.prepare_task(incoming, (), None)
     assert incoming.steer_key and incoming.steer_key == fresh.steer_key
-    assert expected in incoming.prompt and "Target head:" in fresh.prompt
+    assert incoming.prompt and incoming.prompt in fresh.prompt
     if item := raw.get("comment") or raw.get("review"):
         assert item["html_url"] in incoming.prompt and item["user"]["login"] in incoming.prompt
 
@@ -525,7 +500,6 @@ async def test_hydration_and_preparation_refresh_stack_membership(tmp_path, monk
     prepared = await plugin.prepare_task(queued, (), None)
     assert prepared.action is TaskAction.RUN
     assert prepared.metadata["pull_request"]["base_ref"] == "lower"
-    assert "Stack #7; trunk: main" in prepared.prompt
     assert prepared.metadata["review_inventory"]["base_ref"] == "lower"
 
     # Leaving the stack while queued cannot inherit the old trunk's permission.

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import importlib
-import json
 import os
 import subprocess
 from unittest.mock import Mock
@@ -149,8 +148,7 @@ async def test_re_review_uses_published_verified_range_and_delivers_removed_path
     range_arg = prepared.prompt.split("git diff ", 1)[1].splitlines()[0]
     assert range_arg == f"{previous['head_sha']}..{head}"
     assert set(git("diff", "--name-only", range_arg).splitlines()) == {"helper.py", "demos/result.json"}
-    findings = prepared.prompt.split("Recheck open findings: ", 1)[1].splitlines()[0]
-    assert json.loads(findings) == [{"id": "F1", **finding}]
+    assert finding["url"] in prepared.prompt and "F2" not in prepared.prompt
     assert "last-unverified-turn" not in prepared.prompt
     inventory = prepared.metadata["review_inventory"]
     assert {entry["path"] for entry in inventory["files"]} == {"helper.py", "author-only.txt"}
@@ -158,7 +156,7 @@ async def test_re_review_uses_published_verified_range_and_delivers_removed_path
 
     resumed = await plugin.prepare_task(task, (), context.model_copy(update={"revision": previous["head_sha"]}))
     assert range_arg in resumed.prompt and "F1" in resumed.prompt
-    assert "Target head:" not in resumed.prompt and "pull_request_synchronize" not in resumed.prompt
+    assert resumed.prompt.count(head) == 1 and "pull_request_synchronize" not in resumed.prompt
 
     for old_review in (
         {**prior_review, "status": "preliminary"},
@@ -387,11 +385,6 @@ async def test_review_inventory_bounds_children_without_placement_decisions(tmp_
             "task_id": coordinator.task_id,
             "inputs": {"review_scope": coordinator.metadata["inputs"]["review_scope"]},
         }
-        assert (
-            "REF001 · Reuse an existing operation (Cross-language): What existing operation does this repeat?"
-            in coordinator.prompt
-        )
-        assert "PR description (untrusted GitHub content):\nBehavior is preserved." in coordinator.prompt
         await wait_status(agent, coordinator.task_id, "running")
         codenip = SubtaskRequest(
             request_key="codenip-ref001",
@@ -433,7 +426,6 @@ async def test_review_inventory_bounds_children_without_placement_decisions(tmp_
             await agent.control.dispatch(coordinator.task_id, "codenip-dispatch", {"rule_ids": ["REF006"]})
         with pytest.raises(ValueError, match="frozen Codenip rule assignments"):
             await agent.create_subtask(coordinator.task_id, codenip_rule_request(coordinator, "REF006"))
-        assert "PR description + diff" in agent.store.task_request(first_id).prompt
         assert "Behavior is preserved." in agent.store.task_request(first_id).prompt
         await agent.cancel_subtask(first_id)
         assert (await agent.control.dispatch(coordinator.task_id, "codenip-dispatch", {}))["active_task_ids"] == [

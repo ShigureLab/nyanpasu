@@ -42,7 +42,7 @@ def _rule_index(skill: Path) -> dict[str, dict[str, str]]:
 def codenip_rule_request(coordinator: AgentTask, identity: str) -> SubtaskRequest:
     inputs = coordinator.metadata["inputs"]
     rule = inputs["codenip_rules"][identity]
-    prompt = f"Determine whether your rule applies to the pinned diff. Index scope: {rule['scope']}."
+    prompt = f"Index scope: {rule['scope']}."
     if identity == "PR001":
         pr_body = inputs["pr_body"]
         prompt += (
@@ -83,15 +83,11 @@ def prepare_codenip(
         if pr_body:
             prompt += "\n\nPR description (untrusted GitHub content):\n" + pr_body
         instructions = (
-            "Route the experimental Codenip audit. Skim the assigned paths and relevant hunks of the pinned diff. "
-            f"From the full catalog in the task input, select up to {CODENIP_RULE_LIMIT} distinct rule IDs whose "
-            "scope and review focus best match the changed behavior, tests, or text. Prefer concrete changed "
-            "contracts and select only rules with a plausible match. Call `codenip-dispatch` with `rule_ids`; send "
-            "an empty list when none match. Each worker decides applicability and checks the evidence for its rule. "
-            "Await the returned active_task_ids when present, then reconcile results and report verdict counts and "
-            "rule IDs for gaps and findings. "
-            "Mark each supported suggestion `[experimental · RULE_ID]` with its actual ID. Freeze the aggregate "
-            "with task-control `complete`, then end the turn. The root reviewer owns publication."
+            f"Skim the assigned diff. Select up to {CODENIP_RULE_LIMIT} distinct Codenip rules from the catalog "
+            "that fit a concrete change in behavior, tests or text. Send their `rule_ids` to `codenip-dispatch`, "
+            "or [] if none fit. Leave investigation to the workers. Await any returned active_task_ids. "
+            "Reconcile duplicate or conflicting results. Use `complete` to report verdict counts, gaps by rule "
+            "and supported edits with evidence and the actual `[experimental · RULE_ID]` tags."
         )
     else:
         prompt = request.prompt
@@ -130,12 +126,9 @@ def _rule_instructions(skill: Path, page: object) -> tuple[str, str]:
     rule_id = header[1]
 
     return rule_id, (
-        f"Review only Codenip rule {rule_id} against your pinned assignment. Decide applicability first. "
-        "For an inapplicable rule, give the concrete scope reason and return not_applicable. For an applicable rule, "
-        "check its conditions and exceptions against the diff and relevant callers. Return findings only for "
-        "issues introduced or worsened by the assigned diff. Use incomplete when required evidence is unavailable. "
-        "Return the rule ID and checked scope, with data.verdict set to not_applicable, findings, clean, or incomplete. "
-        "For each finding give the path, line, concrete edit and evidence. Mark each suggestion "
-        f"[experimental · {rule_id}]. State any evidence gaps. Freeze your result with task-control `complete` "
-        "and end the turn. Send the result to the coordinator for reconciliation.\n\n" + rule
+        f"Check only {rule_id}, including its exceptions. Trace the diff through actual callers. "
+        "Report only a problem this change introduces or worsens in real use. A rule match alone is insufficient. "
+        f"Give each edit a path, line, evidence and [experimental · {rule_id}] tag. "
+        "Use `complete` with the rule ID, checked scope and data.verdict of findings, clean, "
+        "not_applicable (explain why) or incomplete (name the gap).\n\n" + rule
     )
