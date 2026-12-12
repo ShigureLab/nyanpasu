@@ -4,7 +4,7 @@ Required by the current reviewer instructions. It describes the dashboard inspec
 
 ## Prerequisites and installation
 
-Install [gh-slate](gh-slate.md) and authenticated [gh](github-cli.md), then install the skill for the selected agent:
+Install [gh-slate](gh-slate.md) and authenticated [gh](github-cli.md), then install or update the skill in each reviewer's skill home. The [v0.1.3 skill](https://github.com/ShigureLab/gh-slate/blob/v0.1.3/skills/gh-slate/SKILL.md) covers field selection, compact previews, byte limits and separate checks for visible edits and rendering changes.
 
 ```bash
 npx skills add https://github.com/ShigureLab/gh-slate --skill gh-slate

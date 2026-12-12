@@ -43,7 +43,7 @@ nyanpasu = "nyanpasu.__main__:app"
 
 [dependency-groups]
 dev = [
-  "gh-slate>=0.1.2",
+  "gh-slate>=0.1.3",
   "httpx>=0.29.0",
   "jsonschema>=4.26.0",
   "nyanpasu-github",

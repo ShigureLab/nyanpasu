@@ -216,7 +216,7 @@ def publish_attachment(pr: PullRequestRef, file: Path, env: dict | None, restric
 def apply_board(config: GitHubReviewerConfig, pr: PullRequestRef, revision: int | None, data: dict) -> dict:
     args = ["--config", str(TEMPLATES_DIR / "boards.toml"), "--profile", "review", "--data", "-"]
     args.extend(["--mode", "create"] if revision is None else ["--mode", "update", "--if-revision", str(revision)])
-    response = _slate(config, pr, "apply", *args, input_text=json.dumps(data, ensure_ascii=False))
+    response = _slate(config, pr, "apply", "--json", *args, input_text=json.dumps(data, ensure_ascii=False))
     if response.returncode:
         raise GitHubCommandError(response.args, response.returncode, response.stdout, response.stderr)
     return json.loads(response.stdout)

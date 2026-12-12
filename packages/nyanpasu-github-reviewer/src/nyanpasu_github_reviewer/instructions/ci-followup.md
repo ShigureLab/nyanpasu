@@ -14,4 +14,4 @@ Set `ci.source.head_sha` and `ci.snapshot_fingerprint` from the observation. Key
 
 On a dedicated CI turn, change only `ci`. Keep the existing definition and reviewed source even when CI tested a newer head. If failures require a missing dashboard, create it with the bundled profile, `status: not_reviewed`, only `head_sha` and `base_ref` in `source`, empty `findings`, both stages pending, summaries stating code review has not run and the current disclosure as plain text.
 
-Preview with gh-slate. Immediately before a CI write, repeat `ci-refresh`. Match head, failure IDs, tested SHAs and attempts. Discard stale results, handle new failures and stop if the PR is ineligible. Use the observed revision and verify the comment. Return the link or reason for silence and any remaining gap privately.
+Preview direct CI updates with gh-slate `apply --dry-run --json --diff`. Immediately before a CI write, repeat `ci-refresh`. Match head, failure IDs, tested SHAs and attempts. Discard stale results, handle new failures and stop if the PR is ineligible. Use the observed revision and verify the comment. Return the link or reason for silence and any remaining gap privately.

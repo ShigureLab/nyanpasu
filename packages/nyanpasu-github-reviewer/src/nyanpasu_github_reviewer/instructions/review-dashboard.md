@@ -1,6 +1,10 @@
 # Review dashboard
 
-Inspect the existing `nyanpasu-review` comment with gh-slate. Preview, apply with its observed revision (omit for creation), verify and keep the URL. Use the embedded definition, adopting the current bundled profile on creation or the next warranted update if different. Consult the adjacent `review.schema.json` for needed fields and `review.example.json` for structure only. For `rerender_mismatch`, inspect saved data and preview the current profile before updating. Preserve verified history and remove obsolete fields on migration.
+Inspect `nyanpasu-review` with gh-slate (`view --json status,revision,url,data`). Stop dashboard writes on visible drift. For `rerender_mismatch` alone, inspect the diff and defer changes until a warranted update.
+
+Preview and publish at the observed revision (omit for creation). For direct CLI writes, check size limits with `apply --dry-run --json` and add `--diff` to inspect updates. After publication, verify with `state verify --json` and keep the URL.
+
+Use the bundled profile on creation or the next warranted update if it differs from the embedded definition. Preserve verified history and remove obsolete fields on migration. Consult `review.schema.json` for fields and `review.example.json` for structure only.
 
 If this turn specifies `review-dashboard`, use that action for every apply. Pass complete `data` and the revision for updates. Use `preview: true` locally. Interfaces from projections refresh automatically. For architecture, choose only groups from `review-inventory.projections.*.candidates` that clarify an important change. Supply `summaries` on each apply mapping selected IDs to one sentence on impact. An empty selection is fine. Only selected groups with a diagram get images.
 

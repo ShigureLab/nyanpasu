@@ -182,7 +182,7 @@ wheels = [
 
 [[package]]
 name = "gh-slate"
-version = "0.1.2"
+version = "0.1.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "jinja2" },
@@ -192,9 +192,9 @@ dependencies = [
     { name = "referencing" },
     { name = "regex" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/92/21/08ced29fdfe5f95367ded8d3eefef70601c7e26298a45d8824c6038e0fb1/gh_slate-0.1.2.tar.gz", hash = "sha256:91991e6657cfe62df3390b8ab3a846cea1eb3dd55ef05d559be76008b5a95e56", size = 89643, upload-time = "2026-10-09T08:44:28.592Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e9/a0/fe3574e11ebedb46fdc60314becb084acd784f8faed761a110ca02421c09/gh_slate-0.1.3.tar.gz", hash = "sha256:17a71ea1ac69b0059b1c14c6a8de2c7b6e7c0b7f6496f5abce16dcc4eb1608df", size = 95249, upload-time = "2026-12-12T22:55:50.767Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8c/cc/2615fef68f010fce00fdb337b01d5eabf0cf6c45c5c6f66e8bf4e38d2e47/gh_slate-0.1.2-py3-none-any.whl", hash = "sha256:b5a016adc5b97437cab16a7630db07a6d6b72acad7360a059a2ad6ec45ee5981", size = 115441, upload-time = "2026-10-09T08:44:27.327Z" },
+    { url = "https://files.pythonhosted.org/packages/97/e1/b06549715caa5dee4bcb406d7ffd3c60f32460b79fbe2984c010fe9427e9/gh_slate-0.1.3-py3-none-any.whl", hash = "sha256:4780da174472c153ecdc5f61ebab9d259cd2713e7d7220950b2b6a4ae200281b", size = 117981, upload-time = "2026-12-12T22:55:49.379Z" },
 ]
 
 [[package]]
@@ -521,7 +521,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "gh-slate", specifier = ">=0.1.2" },
+    { name = "gh-slate", specifier = ">=0.1.3" },
     { name = "httpx", specifier = ">=0.29.0" },
     { name = "jsonschema", specifier = ">=4.26.0" },
     { name = "nyanpasu-github", editable = "packages/nyanpasu-github" },

@@ -33,7 +33,8 @@ def reuse_ci_section(snapshot: CISnapshot, previous: dict[str, Any] | None) -> d
 
 
 def read_review_dashboard(config: GitHubReviewerConfig, pr: PullRequestRef) -> dict[str, Any] | None:
-    result = _slate(config, pr, "view")
+    # Selecting a missing nested field (e.g. data.ci) fails even on a valid dashboard.
+    result = _slate(config, pr, "view", "--json", "status,revision,url,data")
     if result.returncode:
         try:
             error = json.loads(result.stderr)
@@ -64,7 +65,7 @@ def apply_ci_patch(
     ]
     if preview:
         args.append("--dry-run")
-    result = _slate(config, pr, "apply", *args, input_text=json.dumps(patch))
+    result = _slate(config, pr, "apply", "--json", *args, input_text=json.dumps(patch))
     if result.returncode:
         raise GitHubCommandError(result.args, result.returncode, result.stdout, result.stderr)
 
@@ -73,7 +74,7 @@ def _slate(
     config: GitHubReviewerConfig, pr: PullRequestRef, command: str, *args: str, input_text: str | None = None
 ) -> subprocess.CompletedProcess[str]:
     cli = ["gh-slate"] if shutil.which("gh-slate") else ["gh", "slate"]
-    argv = [*cli, command, "nyanpasu-review", "--target", pr.url, "--json", *args]
+    argv = [*cli, command, "nyanpasu-review", "--target", pr.url, *args]
     if config.github_login:
         argv.extend(["--controller", config.github_login])
     return subprocess.run(
