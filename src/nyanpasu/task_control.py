@@ -171,7 +171,8 @@ class TaskControl:
         self._tokens[token] = task_id
         self._calls[token] = asyncio.Lock()
         control = self.path.parent / f"{secrets.token_hex(16)}.json"
-        control.write_text(json.dumps({"socket": str(self.path), "token": token}))
+        timeouts = {tool.name: tool.response_timeout for tool in tools}
+        control.write_text(json.dumps({"socket": str(self.path), "token": token, "timeouts": timeouts}))
         control.chmod(0o600)
         try:
             command = shlex.join(client_command(control))

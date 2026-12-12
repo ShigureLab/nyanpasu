@@ -96,7 +96,7 @@ def test_asset_retries_reuse_an_immutable_commit(tmp_path, monkeypatch):
     assert url == projection_dashboard.publish_image(*args) and len(writes) == 1
 
 
-def board_task(results):
+def board_task(results, **kwargs):
     pr = PullRequestRef(
         repo=REPO,
         number=1,
@@ -120,7 +120,91 @@ def board_task(results):
             "review_projections": results,
         },
     )
-    return task, ProjectionBoardInput(data={"source": source})
+    return task, ProjectionBoardInput(data={"source": source}, **kwargs)
+
+
+def graph_task(tmp_path):
+    result = {
+        "section": "architecture",
+        "status": "changed",
+        "comparison": str(tmp_path / "comparison.json"),
+        "candidates": {"graph": {"diagram": "comparison.json", "summary": "Edge changed"}},
+    }
+    (tmp_path / "comparison.png").write_bytes(b"cached")
+    return board_task({"graph": result}, summaries={"graph": "Edge changed"})
+
+
+def test_agent_selects_only_relevant_components_on_each_apply(tmp_path, monkeypatch):
+    plugin = GitHubReviewerPlugin(config_for(tmp_path, tmp_path / "definitions"))
+    module = importlib.import_module("nyanpasu_github_reviewer.plugin")
+    render = Mock(return_value=tmp_path / "selected.png")
+    upload = Mock(return_value="https://example.com/selected.png")
+    slate = Mock(return_value={"action": "updated"})
+    monkeypatch.setattr(module, "render_diagram", render)
+    monkeypatch.setattr(module, "publish_attachment", upload)
+    monkeypatch.setattr(module, "apply_board", slate)
+    monkeypatch.setattr(plugin, "_verify_review", Mock(return_value={}))
+    monkeypatch.setattr(module, "_has_skip_review_label", Mock(return_value=False))
+    task, request = board_task(
+        {
+            "python-calls": {
+                "section": "architecture",
+                "status": "changed",
+                "comparison": str(tmp_path / "comparison.json"),
+                "candidates": {
+                    "selected": {"summary": "Moved", "diagram": "selected.json"},
+                    "unrelated": {"summary": "Other change", "diagram": "other.json"},
+                    "single": {"summary": "Helper added"},
+                },
+            },
+            "cli": {"section": "cli", "status": "changed", "entries": {"--flag": {"change": "Added"}}},
+        }
+    )
+    with pytest.raises(ValueError, match="unknown architecture candidates"):
+        plugin._projection_board(task, request.model_copy(update={"summaries": {"selected": "One", "stale": "Two"}}))
+    with pytest.raises(ValueError):
+        ProjectionBoardInput(data=request.data, summaries={"selected": " "})
+    slate.assert_not_called()
+    plugin._projection_board(task, request)
+    focus = slate.call_args.args[-1]["review_focus"]
+    assert not focus["architecture_projections"]
+    assert "--flag" in focus["interfaces"]["cli"]
+    render.assert_not_called()
+    upload.assert_not_called()
+
+    notes = {"selected": "Check ownership after the move.", "single": "One new helper."}
+    selected = request.model_copy(update={"summaries": notes})
+    plugin._projection_board(task, selected)
+    render.assert_called_once_with(tmp_path / "selected.json")
+    upload.assert_called_once()
+    board = slate.call_args.args[-1]
+    assert board["review_focus"]["architecture_projections"] == {
+        "selected": {"summary": notes["selected"], "image": upload.return_value},
+        "single": {"summary": notes["single"]},
+    }
+    board["review_focus"]["architecture"] = ["Manual"]
+    cleared = plugin._projection_board(task, ProjectionBoardInput(data=board, preview=True, summaries={}))
+    assert cleared["preview_assets"] == {}
+    assert cleared["data"]["review_focus"] == {**focus, "architecture": ["Manual"]}
+    assert render.call_count == upload.call_count == 1
+
+
+def test_selected_render_failure_keeps_text_and_can_retry(tmp_path, monkeypatch):
+    plugin = GitHubReviewerPlugin(config_for(tmp_path, tmp_path / "definitions", dry_run=True))
+    task, request = graph_task(tmp_path)
+    (tmp_path / "comparison.png").unlink()
+
+    def render(checkout, comparison, output, **kwargs):
+        output.write_bytes(b"partial")
+        raise ValueError("browser unavailable")
+
+    monkeypatch.setattr(projection_runner, "_render", render)
+    preview = plugin._projection_board(task, request)
+    assert preview["attachment_warnings"] == {"graph": "browser unavailable"}
+    assert preview["data"]["review_focus"]["architecture_projections"]["graph"] == {"summary": "Edge changed"}
+    assert not preview["preview_assets"] and not (tmp_path / "comparison.png").exists()
+    monkeypatch.setattr(projection_runner, "_render", lambda *args, **kwargs: args[2].write_bytes(b"complete"))
+    assert plugin._projection_board(task, request)["preview_assets"] == {"graph.png": str(tmp_path / "comparison.png")}
 
 
 @pytest.mark.parametrize("mode", [{"dry_run": True}, {"post_reviews": False}])
@@ -130,18 +214,9 @@ def test_read_only_projected_dashboard_has_portable_preview_and_no_writes(tmp_pa
     forbidden = Mock(side_effect=AssertionError("unexpected external write"))
     monkeypatch.setattr(module, "publish_attachment", forbidden)
     monkeypatch.setattr(module, "apply_board", forbidden)
-    task, request = board_task(
-        {
-            "graph": {
-                "section": "architecture",
-                "status": "changed",
-                "image": "/cache/graph.png",
-                "summary": "Edge changed",
-            }
-        },
-    )
+    task, request = graph_task(tmp_path)
     result = plugin._projection_board(task, request)
-    assert not result["published"] and result["preview_assets"] == {"graph.png": "/cache/graph.png"}
+    assert not result["published"] and result["preview_assets"] == {"graph.png": str(tmp_path / "comparison.png")}
     assert result["data"]["review_focus"]["architecture_projections"]["graph"]["image"] == "graph.png"
     forbidden.assert_not_called()
 
@@ -155,16 +230,7 @@ def test_verified_publication_rechecks_after_upload(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "publish_attachment", Mock(return_value="https://example.com/image.png"))
     slate = Mock()
     monkeypatch.setattr(module, "apply_board", slate)
-    task, request = board_task(
-        {
-            "graph": {
-                "section": "architecture",
-                "status": "changed",
-                "image": "/cache/graph.png",
-                "summary": "Edge changed",
-            }
-        },
-    )
+    task, request = graph_task(tmp_path)
     with pytest.raises(ValueError, match="range changed"):
         plugin._projection_board(task, request)
     slate.assert_not_called()
@@ -180,16 +246,7 @@ def test_publish_projected_board_uses_observed_slate_revision(tmp_path, monkeypa
     monkeypatch.setattr(module, "publish_attachment", Mock(return_value=url))
     slate = Mock(return_value=subprocess.CompletedProcess([], 0, '{"action":"updated"}', ""))
     monkeypatch.setattr(projection_dashboard, "_slate", slate)
-    task, request = board_task(
-        {
-            "graph": {
-                "section": "architecture",
-                "status": "changed",
-                "image": "/cache/graph.png",
-                "summary": "Edge changed",
-            }
-        }
-    )
+    task, request = graph_task(tmp_path)
     request = request.model_copy(update={"revision": 12})
     assert plugin._projection_board(task, request) == {"action": "updated"}
     args, kwargs = slate.call_args
@@ -286,11 +343,7 @@ def test_no_writable_destination_keeps_summary_and_reports_failure(tmp_path, mon
     monkeypatch.setattr(module, "_has_skip_review_label", Mock(return_value=False))
     slate = Mock(return_value={"action": "updated"})
     monkeypatch.setattr(module, "apply_board", slate)
-    image = tmp_path / "animation.png"
-    image.write_bytes(b"image")
-    task, request = board_task(
-        {"graph": {"section": "architecture", "status": "changed", "image": str(image), "summary": "Edge changed"}}
-    )
+    task, request = graph_task(tmp_path)
     assert "graph" in plugin._projection_board(task, request)["attachment_warnings"]
     assert slate.call_args.args[-1]["review_focus"]["architecture_projections"] == {
         "graph": {"summary": "Edge changed"}
@@ -390,6 +443,49 @@ raise RuntimeError("PR code must never execute")
     assert calls["calls:app.ui.check.View.run->app.domain.models.run"]["evidence"][0]["location"]["line"] == 14
 
 
+def test_python_candidates_group_fan_in_and_bound_diagram_size(tmp_path, monkeypatch):
+    def document(links):
+        edges = [{"id": f"{a}->{b}", "from": a, "to": b, "kind": "calls"} for a, b in links]
+        nodes = [{"id": name, "kind": "module"} for name in sorted({item for pair in links for item in pair})]
+        unchanged = {"id": "shared->other", "from": "shared", "to": "other", "kind": "calls"}
+        return {
+            "before": {"extraction": {"entities": nodes, "relationships": [unchanged]}},
+            "after": {"extraction": {"entities": nodes, "relationships": [unchanged, *edges]}},
+            "comparison": {
+                "changes": [
+                    {"collection": "relationships", "status": "added", "before": [], "after": [e["id"]]} for e in edges
+                ]
+            },
+        }
+
+    def compare(args, checkout):
+        after = json.loads(Path(args[args.index("--after-extraction") + 1]).read_text())
+        assert {node["id"] for node in after["entities"]} == {"a", "b", "shared"}
+        assert {edge["to"] for edge in after["relationships"]} == {"shared"}
+        return "{}"
+
+    monkeypatch.setattr(projection_runner, "_run", compare)
+    links = [
+        ("a", "shared"),
+        ("b", "shared"),
+        ("other", "helper"),
+        *((f"caller{i}", "large") for i in range(8)),
+        *((f"a{i}", f"b{j}") for i in range(3) for j in range(4)),
+    ]
+    checkout = tmp_path / "repo"
+    result = projection_runner._python_candidates(checkout, "python-calls", document(links), tmp_path)
+    assert result["changes"] == len(links)
+    groups = result["candidates"]
+    assert len(groups) == 4
+    (diagram,) = [key for key, item in groups.items() if "diagram" in item]
+    assert "2 个调用方新增了对 shared 的调用" in groups[diagram]["summary"]
+    # The same component is selectable after another group changes or the input order changes.
+    updated = projection_runner._python_candidates(
+        checkout, "python-calls", document(links[::-1] + [("c", "d")]), tmp_path
+    )
+    assert updated["candidates"][diagram] == groups[diagram]
+
+
 @pytest.mark.skipif(not shutil.which("projections"), reason="requires Projections CLI 0.4.0 on PATH")
 def test_packaged_graphs_follow_pinned_python_dependencies(history, tmp_path, monkeypatch):
     repo, _, commit, write = history
@@ -430,8 +526,15 @@ def test_packaged_graphs_follow_pinned_python_dependencies(history, tmp_path, mo
     results = compare(head)
     assert {r["status"] for r in results.values()} == {"changed"}, results
     assert results["python-imports"]["changes"] == 2
-    assert "app.service.read" in results["python-calls"]["summary"]
+    candidate = next(iter(results["python-calls"]["candidates"].values()))
+    assert "app.service.read" in candidate["summary"]
     assert compare(head) == results
+    assert not previews
+    for result in results.values():
+        (item,) = result["candidates"].values()
+        path = Path(result["comparison"]).with_name(item["diagram"])
+        assert projection_runner.render_diagram(path).read_bytes() == b"preview"
+        assert projection_runner.render_diagram(path).read_bytes() == b"preview"
     assert len(previews) == 2
     for graph, expected in zip(
         previews,
@@ -449,10 +552,11 @@ def test_packaged_graphs_follow_pinned_python_dependencies(history, tmp_path, mo
     call_only = compare(commit("remove call, keep import"))
     assert call_only["python-imports"]["status"] == "empty"
     assert call_only["python-calls"]["changes"] == 1
-    assert "移除" in call_only["python-calls"]["summary"]
+    (removed,) = call_only["python-calls"]["candidates"].values()
+    assert "移除" in removed["summary"] and "diagram" not in removed
     write("src/web/page.py", "\n" + source)
     assert {r["status"] for r in compare(commit("restore original edges")).values()} == {"empty"}
-    assert len(previews) == 3
+    assert len(previews) == 2
 
 
 def test_typer_visible_command_names(tmp_path, monkeypatch):
@@ -595,7 +699,6 @@ async def test_four_pushes_replace_full_pr_projections(tmp_path, monkeypatch, hi
     monkeypatch.setattr(driver, "read_review_dashboard", lambda *args: {"data": dashboard})
 
     git("switch", "-c", "feature")
-    graphs = {"session-release", "python-imports", "python-calls"}
     for push in range(1, 5):
         if push == 1:
             # A contribution can change both a definition and its code. The runner reads neither as a program.
@@ -631,19 +734,23 @@ async def test_four_pushes_replace_full_pr_projections(tmp_path, monkeypatch, hi
         assert "review-dashboard" in prepared.prompt
         assert all(result["status"] != "failed" for result in observed["projections"].values()), observed["projections"]
         dashboard["source"] = observed["source"]
-        request = ProjectionBoardInput(data=dashboard)
+        selections = {
+            key: candidate["summary"]
+            for result in observed["projections"].values()
+            for key, candidate in result.get("candidates", {}).items()
+        }
+        request = ProjectionBoardInput(data=dashboard, summaries=selections)
         dashboard = (await plugin.projection_board_control(prepared, request))["data"]
         validate(dashboard, json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
         focus = dashboard["review_focus"]
         paths = set(git("diff", "--name-only", base, head).splitlines())
         assert set(focus["interfaces"].get("cli", {})) == ({"--legacy"} if cli in paths else set())
         assert set(focus["interfaces"].get("env", {})) == ({"NEW"} if env in paths else set())
-        assert set(focus["architecture_projections"]) == (graphs if runtime in paths else set())
+        graphs = focus["architecture_projections"]
+        assert len(graphs) == (3 if runtime in paths else 0)
         if runtime in paths:
-            assert "继承" in focus["architecture_projections"]["python-calls"]["summary"]
-            assert {focus["architecture_projections"][name]["image"] for name in graphs} == {
-                f"{name}.png" for name in graphs
-            }
+            assert any("继承" in graph["summary"] for graph in graphs.values())
+            assert [graph["image"] for graph in graphs.values() if "image" in graph] == ["session-release.png"]
             graph = json.loads(Path(observed["projections"]["session-release"]["comparison"]).read_text())
             assert {row["id"] for row in graph["comparison"]["changes"]} == {
                 "Worker:POST:/close",
@@ -655,7 +762,7 @@ async def test_four_pushes_replace_full_pr_projections(tmp_path, monkeypatch, hi
             assert focus["interfaces"]["cli"]["--legacy"]["url"].endswith(f"{base}/{cli}#L1")
             repeat = await plugin.prepare_task(task, (), None)
             assert repeat.metadata["review_projections"] == observed["projections"]
-            assert render.call_count == len(graphs)
+            assert render.call_count == 1
         if push == 2:
             # A stale render attempting to submit a previous candidate fails the live inventory check.
             with pytest.raises(ValueError, match="range changed"):
@@ -663,7 +770,7 @@ async def test_four_pushes_replace_full_pr_projections(tmp_path, monkeypatch, hi
         if push == 3:
             assert focus["interfaces"]["env"]["NEW"]["url"].endswith(f"{head}/{env}#L5")
         if push == 4:
-            assert render.call_count == 3 * len(graphs)
+            assert render.call_count == 3
             assert not (focus["interfaces"] or focus["architecture_projections"])
 
     # A text-only board can carry projected rows without an architecture section.
@@ -684,7 +791,7 @@ async def test_four_pushes_replace_full_pr_projections(tmp_path, monkeypatch, hi
     pr = pr.model_copy(update={"head_sha": head})
     empty = await plugin.prepare_task(task, (), None)
     assert empty.metadata["review_projections"]["session-release"]["status"] == "empty"
-    assert render.call_count == 3 * len(graphs)
+    assert render.call_count == 3
 
     # Failure and a corrected implementation at the very same inventory must both be visible.
     extractor = trusted / "session-release/extract.py"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import fcntl
 import hashlib
 import json
 import re
@@ -22,7 +23,7 @@ if TYPE_CHECKING:
 
 
 # Bump when the derived board facts or frame encoding changes.
-CACHE_VERSION = 3
+CACHE_VERSION = 4
 
 
 def _run(args: list[str], cwd: Path) -> str:
@@ -33,9 +34,9 @@ def _run(args: list[str], cwd: Path) -> str:
 
 
 def _render(checkout: Path, comparison: Path, output: Path, *, python_graph: bool = False) -> None:
-    frames = checkout.parent / "frames"
-    # Module and call graphs need more room. Limit the number of browser captures per review.
-    width, height, fps = (1100, 610, 5) if python_graph else (900, 470, 10)
+    frames = output.parent / "frames"
+    # Focused Python components have their own caption. Skip the renderer's module-count footer.
+    width, height, fps = (1000, 360, 5) if python_graph else (900, 470, 10)
     _run(
         [
             "projections",
@@ -51,7 +52,7 @@ def _render(checkout: Path, comparison: Path, output: Path, *, python_graph: boo
             "--focus",
             "all",
             "--frame",
-            "card",
+            "none" if python_graph else "card",
             "--width",
             str(width),
             "--height",
@@ -93,6 +94,19 @@ def _render(checkout: Path, comparison: Path, output: Path, *, python_graph: boo
         ],
         frames,
     )
+
+
+def render_diagram(comparison: Path) -> Path:
+    """Render a selected comparison once, using the same trusted bundle as extraction."""
+    image = comparison.with_suffix(".png")
+    with comparison.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not image.exists():
+            with tempfile.TemporaryDirectory(dir=comparison.parent) as tmp:
+                output = Path(tmp) / image.name
+                _render(comparison.parent, comparison, output, python_graph=comparison.name != "comparison.json")
+                output.replace(image)
+    return image
 
 
 def _field_changes(before: dict | None, after: dict | None) -> str:
@@ -185,7 +199,8 @@ def _facts(document: dict, projection: Projection, repo: str, inventory: dict) -
                     labels.append(label)
         action = {"added": "新增", "removed": "移除", "modified": "修改"}.get(change["status"], change["status"])
         descriptions.append(f"{action} {' / '.join(labels)}")
-    result["summary"] = document["after"]["projection"]["title"] + "：" + "，".join(descriptions) + "。"
+    summary = document["after"]["projection"]["title"] + "：" + "，".join(descriptions) + "。"
+    result["candidates"] = {projection.id: {"summary": summary, "diagram": "comparison.json"}}
     return result
 
 
@@ -211,41 +226,78 @@ def _python_bundle(settings: RepoProjections, projection: Projection) -> dict[st
     }
 
 
-def _python_preview(checkout: Path, name: str, document: dict, preview: Path) -> dict:
-    """Keep both endpoints of changed edges and the links between them, on both sides."""
+def _changed_components(document: dict):
+    """Group changed relationships across both revisions, including removed links."""
     sides = {side: document[side]["extraction"] for side in ("before", "after")}
     edges = {side: {edge["id"]: edge for edge in graph["relationships"]} for side, graph in sides.items()}
-    nodes = set()
-    groups = defaultdict(list)
+    adjacent = defaultdict(set)
+    changes = defaultdict(list)
     for change in document["comparison"]["changes"]:
         if change["collection"] != "relationships" or change["status"] == "unchanged":
             continue
         for side, verb in (("before", "移除"), ("after", "新增")):
             for key in change[side]:
                 edge = edges[side][key]
-                nodes.update((edge["from"], edge["to"]))
-                groups[verb, edge["kind"], edge["to"]].append(edge["from"])
-    if not nodes:
-        return {"status": "empty"}
+                source, target = edge["from"], edge["to"]
+                adjacent[source].add(target)
+                adjacent[target].add(source)
+                changes[source].append((verb, edge["kind"], target))
+    for root in sorted(adjacent):
+        if root not in adjacent:
+            continue
+        pending = [root]
+        nodes = set()
+        while pending:
+            node = pending.pop()
+            if node not in nodes:
+                nodes.add(node)
+                pending.extend(adjacent.pop(node))
+        groups = defaultdict(list)
+        for source in sorted(nodes):
+            for change_key in changes.get(source, ()):
+                groups[change_key].append(source)
+        yield nodes, groups
 
+
+def _python_candidates(checkout: Path, name: str, document: dict, product: Path) -> dict:
+    candidates = {}
+    count = 0
+    for nodes, groups in _changed_components(document):
+        count += sum(map(len, groups.values()))
+        # A previous selection must never silently point at a different component.
+        digest = hashlib.sha256(json.dumps(sorted(groups.items())).encode()).hexdigest()[:10]
+        key = f"{name}-{digest}"
+        candidate = {"summary": _python_summary(groups)}
+        candidates[key] = candidate
+        preview = product / f"{key}.json"
+        if 3 <= len(nodes) <= 8 and _python_preview(checkout, name, document, nodes, preview):
+            candidate["diagram"] = preview.name
+    if not candidates:
+        return {"status": "empty"}
+    return {"status": "changed", "changes": count, "candidates": candidates}
+
+
+def _python_preview(checkout: Path, name: str, document: dict, nodes: set[str], preview: Path) -> bool:
+    """Keep unchanged context inside the component. Bound the full animated layout."""
     args = ["projections", "compare", "-p", name, "--json"]
-    for side, graph in sides.items():
-        focused = {
-            **graph,
-            "entities": [node for node in graph["entities"] if node["id"] in nodes],
-            "relationships": [edge for edge in graph["relationships"] if edge["from"] in nodes and edge["to"] in nodes],
-        }
+    links = set()
+    for side in ("before", "after"):
+        graph = document[side]["extraction"]
+        edges = [e for e in graph["relationships"] if e["from"] in nodes and e["to"] in nodes]
+        links.update(e["id"] for e in edges)
+        if len(links) > 10:
+            return False
+        # Keep the nearest owner visible even when the renderer clips long qualified names.
+        entities = [
+            {**n, "kind": n["kind"].rsplit(".", 1)[-1]} if len(n["kind"]) > 24 else n
+            for n in graph["entities"]
+            if n["id"] in nodes
+        ]
         path = checkout.parent / f"{side}.json"
-        path.write_text(json.dumps(focused))
+        path.write_text(json.dumps({**graph, "entities": entities, "relationships": edges}))
         args.extend([f"--{side}-extraction", str(path)])
-    raw = _run(args, checkout)
-    preview.write_text(raw)
-    return {
-        "status": "changed",
-        "changes": sum(map(len, groups.values())),
-        "steps": len(json.loads(raw)["comparison"]["steps"]),
-        "summary": _python_summary(groups),
-    }
+    preview.write_text(_run(args, checkout))
+    return True
 
 
 def _python_summary(groups: dict[tuple[str, str, str], list[str]]) -> str:
@@ -310,15 +362,12 @@ def _compare(
             comparison = product / "comparison.json"
             comparison.write_text(raw)
             document = json.loads(raw)
-            preview = comparison
             if python_graph:
-                preview = scratch / "preview.json"
-                facts = _python_preview(checkout, projection.id, document, preview)
+                facts = _python_candidates(checkout, projection.id, document, product)
             else:
                 facts = _facts(document, projection, repo, inventory)
             if projection.section == "architecture" and facts["status"] == "changed":
-                _render(checkout, preview, product / "animation.png", python_graph=python_graph)
-                facts["image"] = str(dest / "animation.png")
+                (checkout / ".github").rename(product / ".github")
             (product / "result.json").write_text(json.dumps(facts, ensure_ascii=False))
             try:
                 product.rename(dest)

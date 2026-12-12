@@ -9,18 +9,18 @@ import json
 import re
 import tempfile
 from copy import deepcopy
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import TYPE_CHECKING, Annotated
 from urllib.parse import quote, urlsplit
 
 from nyanpasu_github.gh import GitHubCommandError, gh_json, resolve_branch_sha
+from pydantic import Field
 
 from nyanpasu.control_tools import EmptyInput
 from nyanpasu_github_reviewer.ci_dashboard import _slate
 from nyanpasu_github_reviewer.prompt import TEMPLATES_DIR
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from nyanpasu_github_reviewer.models import GitHubReviewerConfig, ProjectionAssets, PullRequestRef
 
 
@@ -28,7 +28,27 @@ class ProjectionBoardInput(EmptyInput):
     data: dict
     revision: int | None = None
     preview: bool = False
-    summaries: dict[str, str] = {}
+    summaries: dict[str, Annotated[str, Field(pattern=r"\S")]] = Field(
+        default_factory=dict,
+        description="Select only useful architecture candidates by ID and explain each in one sentence. Empty omits all.",
+    )
+
+
+def selected_diagrams(request: ProjectionBoardInput, results: dict) -> dict[str, Path]:
+    candidates = {
+        key: (result, candidate)
+        for result in results.values()
+        for key, candidate in result.get("candidates", {}).items()
+    }
+    unknown = request.summaries.keys() - candidates.keys()
+    if unknown:
+        raise ValueError(f"unknown architecture candidates: {', '.join(sorted(unknown))}. Check review-inventory.")
+    diagrams = {}
+    for key in request.summaries:
+        result, candidate = candidates[key]
+        if diagram := candidate.get("diagram"):
+            diagrams[key] = Path(result["comparison"]).with_name(diagram)
+    return diagrams
 
 
 def board_data(request: ProjectionBoardInput, results: dict, urls: dict[str, str]) -> dict:
@@ -42,19 +62,16 @@ def board_data(request: ProjectionBoardInput, results: dict, urls: dict[str, str
             interfaces[group] = entries
         else:
             interfaces.pop(group, None)
-    focus["architecture_projections"] = {}
+    focus["architecture_projections"] = {
+        key: {"summary": summary, **({"image": urls[key]} if key in urls else {})}
+        for key, summary in request.summaries.items()
+    }
     for name, result in results.items():
-        if result["status"] != "changed":
+        if result["status"] != "changed" or result["section"] == "architecture":
             continue
         section = result["section"]
-        if section == "architecture":
-            diagram = {"summary": request.summaries.get(name) or result["summary"]}
-            if name in urls:
-                diagram["image"] = urls[name]
-            focus["architecture_projections"][name] = diagram
-        else:
-            for key, entry in result["entries"].items():
-                interfaces.setdefault(section, {})[key] = {**entry, "projection": name}
+        for key, entry in result["entries"].items():
+            interfaces.setdefault(section, {})[key] = {**entry, "projection": name}
     if "review_focus" not in request.data and not (interfaces or focus.get("architecture_projections")):
         data.pop("review_focus")
     return data

@@ -30,6 +30,7 @@ class ToolSpec(Generic[InputT]):
     input_model: type[InputT]
     handler: Callable[[AgentTask, InputT], Awaitable[Any]]
     available: Callable[[AgentTask], bool] = always_available
+    response_timeout: int = 60
 
     def instructions(self) -> dict[str, Any]:
         return {

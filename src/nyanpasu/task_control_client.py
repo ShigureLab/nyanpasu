@@ -17,6 +17,7 @@ def call_control(control: Path, request: dict[str, Any]) -> Any:
         client.settimeout(60)
         client.connect(capability["socket"])
         client.sendall(json.dumps({**request, "token": capability["token"]}).encode() + b"\n")
+        client.settimeout(capability["timeouts"].get(request.get("action"), 60))
         with client.makefile("rb") as reader:
             response = json.loads(reader.readline())
     if not response["ok"]:

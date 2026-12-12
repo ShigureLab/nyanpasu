@@ -6,7 +6,6 @@ import hashlib
 import json
 import subprocess
 import time
-from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import APIRouter, Header, HTTPException, Request
@@ -50,8 +49,9 @@ from nyanpasu_github_reviewer.projection_dashboard import (
     board_data,
     publish_attachment,
     publish_image,
+    selected_diagrams,
 )
-from nyanpasu_github_reviewer.projection_runner import compare_projections
+from nyanpasu_github_reviewer.projection_runner import compare_projections, render_diagram
 from nyanpasu_github_reviewer.prompt import (
     CI_NOTICE,
     INSTRUCTIONS_DIR,
@@ -511,11 +511,12 @@ class GitHubReviewerPlugin:
             ),
             ToolSpec(
                 "review-dashboard",
-                "Apply the complete parent dashboard candidate with the pinned projections via gh-slate. "
-                "Pass the observed revision for updates and optional architecture summaries keyed by projection ID.",
+                "Apply the complete parent dashboard via gh-slate. Pass the observed revision for updates. "
+                "Only IDs in summaries are displayed from review-inventory.projections.*.candidates.",
                 ProjectionBoardInput,
                 self.projection_board_control,
                 lambda task: self._root_tool_available(task) and "review_projections" in task.metadata,
+                response_timeout=900,  # Cold Chromium renders can take over a minute each.
             ),
             ToolSpec(
                 "ci-refresh",
@@ -603,13 +604,24 @@ class GitHubReviewerPlugin:
             raise ValueError("dashboard source must match the pinned review inventory")
         results = task.metadata["review_projections"]
         settings = config.repos[pr.repo].projections
-        images = {name: Path(item["image"]) for name, item in results.items() if "image" in item}
-        if request.preview or not config.can_publish or settings is None:
+        diagrams = selected_diagrams(request, results)
+        preview = request.preview or not config.can_publish or settings is None
+        images = {}
+        warnings = {}
+        if preview or (settings and settings.assets):
+            for name, comparison in diagrams.items():
+                try:
+                    images[name] = render_diagram(comparison)
+                except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                    warnings[name] = str(exc)
+                    logger.warning("Projection render {} for {}#{}: {}", name, pr.repo, pr.number, exc)
+        if preview:
             filenames = {name: f"{name}.png" for name in images}
             return {
                 "published": False,
                 "data": board_data(request, results, filenames),
                 "preview_assets": {filenames[name]: str(image) for name, image in images.items()},
+                **({"attachment_warnings": warnings} if warnings else {}),
             }
 
         def verify() -> None:
@@ -618,8 +630,7 @@ class GitHubReviewerPlugin:
                 raise ValueError("review publication skipped by label")
 
         urls = {}
-        warnings = {}
-        if settings.assets and images:
+        if settings and settings.assets and images:
             verify()
             for name, image in images.items():
                 if isinstance(settings.assets, AttachmentAssets):
