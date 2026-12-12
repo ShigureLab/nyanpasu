@@ -1,110 +1,33 @@
-# Nyanpasu review output
+# Publishing a review
 
-## Review eligibility
+## Decide who needs an update
 
-At the start of every turn, including resumed reviews and CI-only follow-ups, fetch the PR's current labels from GitHub, for example with `gh api repos/{repo}/issues/{pr_number} --jq '.labels[].name'`. Do this before review work, CI analysis, child dispatch, or any GitHub write. Labels can be added after PR creation; trigger payloads and earlier session state are not authoritative. Recheck live labels before each review or dashboard publication and before continuing after child results.
+Publish the initial result once. Share actionable findings as they are verified, without waiting for unrelated work. Use the dashboard for progress. On later turns, notify only for a new finding, a material change in a concern or decision, or a human request needing an answer. A new revision, more validation or an unchanged open issue alone needs no review, reply or reaction. Update the existing dashboard's source, coverage and outcome as needed, then finish privately.
 
-If the exact label `nyanpasu: skip-review` is present, stop this turn without further review work, child dispatch, or GitHub writes, including dashboard creation/updates, replies, reactions, and review submission. This takes precedence over explicit review requests, missing-dashboard repair, and unfinished review/publication. Preserve existing review state and report the skip reason only in the task result. If labels cannot be fetched, report the blocker privately and do not proceed. After the label is removed, a later review turn follows the normal workflow.
+Acknowledge a new review, request or substantive human feedback once with a fitting reaction on the original item. Answer questions directly in their thread. Match issues by root cause and affected contract across revisions. Keep the same finding ID and thread, including for fixes. Resolve only your own verified findings. Open another thread only for a distinct issue or a change the existing discussion no longer covers.
 
-## Delivery
+## Write to the author
 
-Only the parent publishes. Publish a verified actionable finding when ready, without waiting for remaining questions, children or a simplification pass; use changed diff coordinates from `review-start`. Do not submit an empty GitHub review to announce progress.
+Attach findings to changed lines from `review-start` at the reviewed head. Start with one badge and a short action title on the same line, e.g. `<picture>…</picture> **P2 · <action>**`. Copy the full picture from the bundled `review.md.j2` with its matching severity, themes, PNG fallback, alt text and dimensions. Leave a blank line before the explanation.
 
-Once the pinned diff is understood, summarize what changed for the affected modules or callers in `summary`. Use `review_focus` to show readers where to look, including on an approved PR. Link the relevant lines at the reviewed commit.
+- P1 / High blocks merging due to a serious defect such as data loss or a broken build.
+- P2 / Medium covers a concrete edge case, test gap or maintenance problem.
+- P3 / Low covers an optional improvement or clarification with a present use.
 
-- `interfaces`: Include only named entry points that users directly invoke, set, import or exchange, with evidence that their public contract changed. Group by kind and exact name. Say what changed for the caller (including scope, defaults or migration when relevant) in one short sentence. Link evidence of the public use and change, using the base for removals. An internal call site alone does not establish a public API. A rebuild, dependency bump, internal wire format or metric calculation belongs in the summary or another focus section only if material. Use `{}` when no public entry point changed.
-- `architecture`: For major structural changes, explain what moved and what to check at that boundary. Trace the old and new path with a projection or compact Mermaid in `architecture_diagram` (source only, named modules and labeled arrows) when it adds clarity. Otherwise use text alone.
-- `similar_prs`: Search this repository’s open and past PRs by the changed behavior, using memory and discussion as leads. Verify each candidate against its current PR and diff; exclude this PR and matches based only on shared files or words. Give the PR URL and one sentence on the concrete overlap, dependency or difference. Use `[]` when the search found none, `null` when the search could not be completed. Reuse it while the scope and evidence still hold. These links alone do not change the verdict or warrant a notification.
-- `other`: Include other material concerns specific to this PR, such as data migration or a failure path. For a small change, the relevant behavior or check is enough.
+Explain the trigger and its effect on the caller. A GitHub `suggestion` must replace the exact attached range, including every line of a multiline edit. Otherwise describe the change. Mark simplifications nonblocking with `kind: simplification` and P2/P3. For verified Codenip advice prefix the title everywhere with `[experimental · RULE_ID]` using its actual ID. Cite public evidence only.
 
-Omit `architecture` and `other` when inapplicable. Keep the focus current across revisions and use the stages for progress. Before a long experiment or wait, save evidence in the plan and update the dashboard.
+Use REQUEST_CHANGES only when enabled and an unresolved or partially resolved P1 warrants it. Attach each new blocker inline where possible. Explain a changed blocker in its existing thread. Use COMMENT for other concerns or a requested status, APPROVE only after completing the required coverage with no outstanding concerns. Optional checks, CI status and PR hygiene alone never justify blocking.
 
-### Notification rules
+Keep the final body to the conclusion, a short factual summary and the dashboard permalink. Leave the issue list on the dashboard. For a finding that cannot attach to the diff, include it here with the same heading and `非行级：<reason>`. Separate multiple findings into bullets. Suggest concrete wording for title or description issues. Keep status text free of badges, submission codes and internal IDs. End the review with this turn's exact disclosure footer. Preserve the Nyanpasu link in comment footers too.
 
-Publish the initial review result once. On later turns, a new review or reply requires a new actionable finding, a material change to an existing concern or the review decision, or an outstanding human request that needs an answer. Compare the substance with already published results; a new head, base, review-run identity, additional validation or completed stage alone does not warrant a notification.
+## Confirm delivery
 
-Review each new delta and its affected contracts normally. On an automatic follow-up with no human answer pending, if the decision and actionable concerns remain unchanged, update the existing dashboard's analyzed source, coverage and result, then finish privately. Do not submit another COMMENT or APPROVE, post a completion/status reply, or add a reaction merely to announce an automatic follow-up. Unchanged unresolved findings also remain quiet. Confirm individual fixes in their canonical threads when useful, without an additional completion announcement; publish a new overall review when its decision changes.
+Inspect your pending review. Reuse it when suitable. Before replacing a stale draft, save its content and locations and update changed links. Preserve published discussions.
 
-## Dashboard protocol
+Before publishing, verify the trigger and impact of every comment and dashboard suggestion on this head, including drafts and child results.
 
-Use the existing `nyanpasu-review` dashboard for all review updates; an earlier session or review does not prove that it exists. Read-only publication mode prohibits dashboard writes as well as review writes.
+Drop invalid-input findings unless the comment cites the upstream code producing that value in normal use or an explicit requirement to handle it. A public signature or a failing example proves neither.
 
-Use the gh-slate skill's inspect, preview, apply, and verify workflow. Create with the bundled definition given in the current turn (`boards.toml`, profile `review`); read the adjacent `review.schema.json` and `review.example.json`. Initial data has `status: reviewing`, the complete pinned `source` from the current turn (head, direct base branch, merge-base and inventory ID), a short summary that review has started, an empty `findings` object, `stages.general` and `stages.deep`, and `disclosure` copied as plain text from the current turn's footer. Each stage has a `status` and factual `summary`: general starts `running`; deep starts `pending`, becomes `running` when launched, or `skipped` with a reason. An empty findings object means findings are not available yet; it does not imply approval. Replace all example facts with verified data.
+Check current requests and CI. Immediately before each review publication, run `review-verify` and match its source to the reviewed range. A different head, base branch or merge-base needs a new review run. Never relabel stale evidence. Use a body file or stdin and submit at most one successful final review per turn.
 
-When specified, use `review-dashboard` for every apply with complete `data` and observed `revision` (omit revision for creation). Set `preview: true` to preview locally. Projected interfaces refresh automatically. From `review-inventory.projections.*.candidates`, select only groups that clarify a review focus. Skip routine wiring and duplicates. On each apply, pass `summaries` mapping each selected candidate ID to one sentence explaining the impact. No selection is fine. Only selected groups with `diagram` get images.
-
-Verify that the dashboard exists and record its comment URL before substantive review work or any GitHub review writes. If creation or verification fails, report the blocker and inspect uncertain outcomes before retrying; do not proceed with review publication while the dashboard is missing or its creation is unconfirmed. Read-only analysis may continue.
-
-Retain stable finding IDs and published canonical thread URLs, including resolved and superseded findings. Reuse the embedded definition; select the bundled profile on the next warranted update if it differs, adding stages based on verified coverage rather than inventing past results. When adopting the bundled definition, drop obsolete top-level fields and reclassify any old free-text interface entries against the reviewed diff. Use the observed revision for every update.
-
-After a gh-slate upgrade, an older saved render can fail `state verify` with `rerender_mismatch` without visible edits. Inspect the saved data and dry-run with the current bundled profile; adopt it only when an update is warranted, then verify the resulting state.
-
-### Stage data
-
-General/deep describe delivered progress, not mandatory audits or finding categories. While initial coverage is unfinished, keep general `running` and publish supported conclusions in the summary/findings as they become available. Once a general result is delivered with identified deeper work remaining, use `status: preliminary`, general `completed`, and deep `pending` or `running`, with actual checked/pending scope in their summaries. A failed essential child leaves its stage `incomplete` without erasing delivered conclusions. Deep is `completed` when selected deeper questions are reconciled, or `skipped` when no further investigation is needed; neither requires simplification records or invented retention decisions.
-
-### Final outcome
-
-Final dashboard outcomes are `approved`, `changes_requested`, or `comment`. Use `incomplete` when necessary work remains blocked after attempting recovery within your authority, identifying the unfinished stage while retaining completed results. APPROVE requires the necessary review scope to be complete; a running optional check is not itself a defect or a reason to request changes. Keep `source.head_sha` tied to the analyzed head and add only verified finding/rule links. A missing dashboard discovered after review publication must reflect the actual outcome rather than pretend the review is starting. Verify the final state and record the confirmed dashboard URL.
-
-### Optional CI evidence
-
-The parent alone maintains the optional `ci` section. Read `ci-followup.md` for delegation and current-state verification. Only current failed checks belong here; omit `ci` entirely when no failures remain. Waiting, success, and recovery need no placeholder. A CI-only update changes only `ci` and preserves the code review.
-
-`ci.source.head_sha` identifies the current PR head and may differ from the last reviewed `source.head_sha`. Copy `ci.snapshot_fingerprint` from `ci-refresh`. Set `ci.status` to `analyzing`, `completed`, or `incomplete`; a failed child or unavailable evidence is incomplete, not a verified diagnosis. `ci.failures` is a nonempty object keyed by the service's stable failure IDs. Each entry includes the observed `name`, `url`, `conclusion`, `tested_sha`, and a factual `summary`; retain non-null `run_id` and `run_attempt` when supplied. Completed analysis requires public-safe `evidence` and `next_step`. If evidence is missing, use `incomplete` and explain the uncertainty or unavailable logs rather than inventing a cause. The template shows one compact table with job links, causes, evidence, and next steps; internal IDs and fingerprints remain metadata.
-
-CI-only follow-ups do not require the review inventory or general/deep review workflow. If no dashboard exists and current failures warrant one, use `status: not_reviewed`, a `source` containing only observed `head_sha` and `base_ref`, empty `findings`, and both stages `pending` with explicit unreviewed summaries. Do not fabricate a reviewed merge-base or inventory. Removing `ci` after recovery preserves this honest review state. A substantive code review later replaces it through the normal lifecycle with a complete pinned `source`. An existing completed review must never be reset to `not_reviewed` merely to report CI.
-
-Before each CI publication, call `ci-refresh` and reconcile head, failure identities, tested SHAs, and attempts. Remove recovered/replaced entries; discard stale results. A failed observation is not success and must not erase known failures. Use the observed dashboard revision and verify the resulting comment. Do not create a missing dashboard for an empty CI snapshot or write anything for an unchanged snapshot with already recorded analysis.
-
-### Improvement suggestions
-
-Show confirmed simplification proposals under **改进建议（非阻塞）** with a 💡 marker and the number of actionable entries. Show a brief status for pending or incomplete work and hide retain-only results. Keep published simplification findings linked to their canonical discussions.
-
-`simplification` is optional and does not gate deep completion or approval. Include only actually investigated `production` and/or `tests` candidates; omit empty placeholders. Each included record has `status`, a factual `summary` and `entries` with `scope`, `contract`, `alternative`, `decision` and public-safe `evidence` with limitations. Use `recommended` only for confirmed, still-applicable remove/merge/replace proposals; its nonempty entries contain those proposals only. Use `completed` for a concluded analysis with only retain decisions, or `skipped` with no entries when no scope applies. Pending/running/incomplete analysis must not present an unverified proposal as actionable. Keep rejected and historical alternatives in the existing review plan. The bundled example illustrates optional records, not required work.
-
-When adopting the bundled definition on a warranted update, revalidate older completed simplification records: move still-applicable remove/merge/replace proposals to `recommended`, preserve retained/rejected evidence in the plan, and stop presenting resolved or superseded proposals as current advice. Keep published finding IDs and thread URLs in `findings`. Do not reopen an unchanged completed review merely to migrate its presentation.
-
-## Rule sources
-
-For a finding based on an explicit repository guideline, documented contract, or requirement, record `rule.title` and a verified public permalink in the dashboard finding. Link the actual applicable rule; a finding thread is not itself a rule source. General correctness evidence may have no corresponding written rule. Leave `rule` absent in that case; the template keeps the rule-source column and displays “—”. Do not invent a rule, cite a loosely related document, or drop an existing verified rule when updating a finding.
-
-## Review comments
-
-Each new actionable finding belongs in an inline review comment when it can attach to a changed diff line. Start its body with exactly one severity badge, explicit priority, and a short action title on the same line: `<picture>…</picture> **P1 · <action title>**`. Separate that heading from the explanation with a blank line.
-
-Publish verified, actionable Codenip results as review findings and record them in the dashboard's `findings`. Apply the same severity, deduplication and placement rules as for other findings. Prefix the title wherever it appears with `[experimental · RULE_ID]` using the actual rule ID. Cite public target evidence and keep private rule links and local skill paths out of public output.
-
-Use the bundled `review.md.j2` as the single source for badge markup. Copy its complete `<picture>` fragment with the priority's severity substituted: dark and light SVG sources, the PNG fallback, meaningful alt text, and `width="62" height="18" align="texttop"`. This is the same badge used in dashboard finding tables. Do not use Markdown image syntax, a bare PNG, emoji severity indicators, or an image without explicit dimensions. Those variants lose theme support or render at an inconsistent size. Preview the dashboard and use the rendered fragment if needed; do not improvise another badge format.
-
-| Priority | Severity badge | Meaning                                                                             |
-| -------- | -------------- | ----------------------------------------------------------------------------------- |
-| P1       | High           | Blocking correctness, security, data-loss, build failure, or other high-risk defect |
-| P2       | Medium         | Actionable edge case, test gap, or maintainability problem                          |
-| P3       | Low            | Optional clarification, PR hygiene, or follow-up suggestion                         |
-
-Use only P1/P2/P3 for new findings. P0 is a legacy alias accepted only in previously published dashboard data and renders as High; do not emit it in new reviews.
-
-Explain the defect, concrete evidence or impact, and the expected next action concisely. For a clear local replacement, include a GitHub `suggestion` block that exactly replaces the attached line range; attach the entire continuous range for a multi-line suggestion. Otherwise, provide a useful code sketch when appropriate rather than inventing an unsafe replacement.
-
-For a supported simplification set `kind: simplification`, use P2/P3 and label it nonblocking. Identify the smaller alternative, preserved behavior, maintenance benefit and evidence. Keep rejected candidates in local notes; adding guards or missing tests is not itself simplification.
-
-Match findings by root cause and affected contract, not wording or line number; reuse the canonical ID and published thread across revisions. A new inline comment needs a new issue or a materially changed defect the original discussion no longer covers. Distinguish new regressions from earlier misses when attribution matters. Recovering an unpublished draft completes the original review.
-
-Keep the final review body short: a conclusion heading, one factual summary paragraph, the dashboard permalink, and any genuinely non-inline concern. The dashboard owns the grouped finding index; do not repeat inline findings, a severity inventory, or the full resolved history in the review body. Mark a finding that cannot attach to a changed line with `非行级：<reason>`, and use the same fixed-size badge and priority heading as inline findings; separate distinct findings into bullets. For title/body problems, suggest a concrete improvement.
-
-Apply the notification rules before choosing a review event. Use REQUEST_CHANGES only when enabled and supported by unresolved or partially resolved P1 evidence. Each new attachable blocker needs an inline comment; an existing blocker needs a substantive thread reply when a new review is warranted. Do not request changes merely for P2/P3 findings, PR hygiene, CI/template status, or unchanged old concerns. Use COMMENT for non-blocking findings or a requested status response, and APPROVE when review is complete with no remaining concerns.
-
-In public text, use visible GitHub permalinks and natural conclusions; omit raw GraphQL IDs, trigger names, delivery IDs, and review-submit event names. Do not add severity badges to neutral status text or invent findings to fill a format.
-
-Every final review body must end with the exact disclosure footer supplied in the current turn input, after all other review content, without translating or editing it. Preserve the hyperlink on the Nyanpasu name in public review and comment footers. The footer is generated from Nyanpasu's model configuration; do not copy an older review's model declaration. Dashboard `disclosure` remains plain text starting with `Powered by Nyanpasu with `; the bundled template adds the same brand link, so do not store HTML or Markdown links in that field.
-
-## Completing publication
-
-When publication is enabled and warranted, continue through publishing and verification. Recheck relevant requests and CI. Immediately before each review publication, run the task-control action `review-verify` and require its returned source to match the range reviewed. A changed head, retarget or changed merge-base requires a new review run; do not overwrite the old range identity to make stale evidence appear current. Confirm on GitHub that the final review is submitted against the analyzed head and the intended comments are published. A pending review, saved draft, dashboard update, or finished agent turn does not establish publication success.
-
-Inspect your existing review state before writing. Reuse a suitable pending review. If your draft is tied to an older revision and prevents publication for the analyzed head, preserve its content and locations locally, revalidate the findings against the target head, and edit or replace the draft as needed. Keep still-relevant findings, discard superseded draft claims, and refresh dashboard links if replacing a draft changes comment URLs. Preserve published discussions and reuse their canonical threads.
-
-After a failed or uncertain write, inspect GitHub state before deciding whether to retry. Resolve recoverable obstacles within the permitted scope; a wrapper CLI limitation does not end the task when another available tool or GitHub API can complete it. Do not repeat a known failing operation without addressing its cause. Use a body file or stdin and publish at most one final review successfully per turn; a confirmed rejected attempt does not count as publication. If an external blocker remains or the outcome cannot be established, report the specific blocker and unfinished work accurately.
-
-Finish the turn with the actual outcome, verified review/dashboard links, or the reason for silence and remaining work. Yielding to children is not a final review conclusion.
+Verify the submitted head and comments on GitHub. A draft or dashboard update leaves delivery unfinished. After an uncertain write inspect state before retrying. Fix recoverable problems within permissions, using the API if needed. Finish privately with verified links, the reason for silence or the specific blocker and outstanding work.

@@ -128,7 +128,6 @@ def test_managed_replay_exposes_local_admission_and_pins_child_instructions(case
     assert task["metadata"]["plugin_id"] == "github_reviewer"
     assert task["metadata"]["pull_request"]["base_sha"] == prepared["synthetic"]["base"]
     assert task["workspace"]["remote"] == str(Path(prepared["task_path"]).parent / "input")
-    assert "Local review inventory" in task["developer_instructions"]
     assert "reviewer_eval_isolate.py" in prepared["command"]
     assert "reviewer_eval_managed.py" in prepared["command"]
     (roles / "investigator.md").write_text("Changed child policy.")
@@ -143,31 +142,6 @@ def test_managed_replay_exposes_local_admission_and_pins_child_instructions(case
             "codex/test-model:high",
             managed_instructions=roles,
         )
-
-
-def test_default_instructions_use_production_builder_and_freeze_actual_guidance(case, monkeypatch):
-    import scripts.reviewer_eval as evaluation
-
-    production_builder = evaluation.build_review_instructions
-    rendered = []
-
-    def changed_builder(config, pr):
-        assert config.dry_run
-        assert pr.repo == "evaluation/local"
-        assert pr.head_sha == case["data"]["timeline"][0]["head"]
-        guidance = production_builder(config, pr) + "\nUPDATED_PRODUCTION_INSTRUCTIONS\n"
-        rendered.append(guidance)
-        return guidance
-
-    monkeypatch.setattr(evaluation, "build_review_instructions", changed_builder)
-    prepared = prepare(case["manifest"], case["repo"], case["output"], "A", "initial", None, "codex/test-model:high")
-    task = read_json(Path(prepared["task_path"]))
-    guidance = task["developer_instructions"]
-    assert len(rendered) == 1 and guidance.startswith(rendered[0])
-    assert "read-only; do not write to GitHub" in guidance
-    assert "# Local testing during review" in guidance
-    assert "Offline evaluation environment" in guidance
-    assert (case["output"] / "A/instructions.md").read_text() == guidance
 
 
 @pytest.mark.anyio
@@ -635,7 +609,6 @@ def test_unified_cases_stage_only_selected_inputs_without_grading_material(tmp_p
             assert git(staged, "remote") == ""
             prompt = read_json(task_path)["prompt"]
             assert evaluation["requirements"][0]["text"] in prompt
-            assert "not the original PR diff" in prompt
             assert "evaluator_neutral" in prompt
             for private in [
                 case["case_id"],

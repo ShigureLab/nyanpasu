@@ -100,7 +100,15 @@ async def test_unknown_child_inputs_cannot_be_silently_hidden(monkeypatch, purpo
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "purpose",
-    ["subtask", "module-review", "custom-domain-expert", "test-audit", "redundancy-review", "convention-review"],
+    [
+        "subtask",
+        "module-review",
+        "custom-domain-expert",
+        "test-audit",
+        "redundancy-review",
+        "convention-review",
+        "startup-mode-contract",
+    ],
 )
 async def test_questions_and_pinned_assignments_are_visible_under_a_fixed_role(scoped_parent, purpose):
     plugin, parent = scoped_parent
