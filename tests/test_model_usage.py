@@ -245,6 +245,8 @@ def test_estimated_api_cost_uses_provider_rates_and_openai_prompt_size():
     assert estimate_api_cost("openai", "gpt-6.2-sol", usage) == pytest.approx(0.0605)
     long_prompt = usage.model_copy(update={"input_tokens": 272_001})
     assert estimate_api_cost("openai", "gpt-6.2-sol", long_prompt) == pytest.approx(0.116004)
+    assert estimate_api_cost("openai", "gpt-6.3-astra", usage) == pytest.approx(0.242)
+    assert estimate_api_cost("openai", "gpt-6.3-astra", long_prompt) == pytest.approx(0.464016)
     assert estimate_api_cost("deepseek", "deepseek-flash", usage) == pytest.approx(0.00636)
     assert estimate_api_cost("proxy", "gpt-6.2-sol", usage) is None
     assert estimate_api_cost("openai", "unknown-model", usage) is None
