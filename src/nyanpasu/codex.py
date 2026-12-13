@@ -172,9 +172,11 @@ class CodexAppServerBackend:
                 self._turn_waiters[key] = waiter
                 try:
                     completed = await asyncio.wait_for(asyncio.shield(waiter), timeout=execution.turn_timeout_seconds)
-                except (asyncio.CancelledError, TimeoutError):
+                except (asyncio.CancelledError, TimeoutError) as exc:
                     await self._interrupt_turn(key)
                     key = None
+                    if isinstance(exc, TimeoutError):
+                        raise TimeoutError(f"Codex turn timed out after {execution.turn_timeout_seconds}s") from exc
                     raise
                 finally:
                     self._turn_waiters.pop((active_thread_id, turn_id), None)
@@ -285,9 +287,12 @@ class CodexAppServerBackend:
         future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         self._pending[request_id] = future
         request = {"id": request_id, "method": method, "params": params}
+        timeout = self.config.options.rpc_timeout_seconds
         try:
             await self._write(request)
-            return await asyncio.wait_for(future, self.config.options.rpc_timeout_seconds)
+            return await asyncio.wait_for(future, timeout)
+        except TimeoutError as exc:
+            raise TimeoutError(f"Codex RPC {method} timed out after {timeout}s") from exc
         finally:
             self._pending.pop(request_id, None)
 

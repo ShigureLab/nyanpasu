@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { SessionTaskTree, TaskLink, TaskTreeNode } from './api-types';
 import { type Navigate, type useResource } from './api';
-import { Status } from './Entry';
+import { Status, TaskError } from './Entry';
 import { Time } from './Time';
 import { Download } from './Download';
 import { ExecutionSummary } from './Execution';
@@ -59,7 +59,7 @@ function TaskChildren({ nodes, navigate }: { nodes: TaskTreeNode[]; navigate: Na
             <ExecutionSummary kind={node.kind} backend={node.backend} execution={node.execution} />
             {node.waiting && <p className="task-waiting">Awaited by ancestor</p>}
             {node.summary && <p className="task-result-summary">{node.summary}</p>}
-            {node.error && <p className="error-text">{node.error.split('\n')[0]}</p>}
+            {node.error && <TaskError error={node.error} />}
             <div className="task-card-actions">
               <button className="quiet" onClick={() => openTask(node, navigate)}>
                 {node.session_id ? 'Open conversation ↗' : 'View task →'}

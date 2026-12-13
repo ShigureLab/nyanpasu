@@ -23,6 +23,11 @@ export function Status({ state }: { state: string }) {
   );
 }
 
+export function TaskError({ error }: { error: string }) {
+  const lines = error.trimEnd().split('\n');
+  return <p className="error-text">{lines[0].trim() || lines.at(-1)}</p>;
+}
+
 export function Copy({ text, label = 'Copy' }: { text: string; label?: string }) {
   const [feedback, setFeedback] = useState('');
   return (

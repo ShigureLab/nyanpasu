@@ -1085,6 +1085,23 @@ test('session tabs preserve reading state during background updates and share co
   ).toBeVisible();
 });
 
+test('task errors show the summary or the final exception when the first line is blank', async ({
+  page,
+}) => {
+  await page.route('**/api/tasks?*', async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.items[0].error = '\nTraceback (most recent call last):\n  ...\nTimeoutError\n';
+    data.items[1].error = 'Codex turn timed out after 600s\nTraceback ...\nTimeoutError\n';
+    await route.fulfill({ response, json: data });
+  });
+  await page.goto('/dashboard?view=tasks');
+  await expect(page.locator('.task-row .error-text').first()).toHaveText('TimeoutError');
+  await expect(page.locator('.task-row .error-text').nth(1)).toHaveText(
+    'Codex turn timed out after 600s',
+  );
+});
+
 test('mixed execution targets are inspectable without inventing native model metadata', async ({
   page,
 }) => {

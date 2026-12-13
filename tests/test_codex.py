@@ -288,6 +288,28 @@ class RecordingAppServerBackend(CodexAppServerBackend):
 
 
 @pytest.mark.anyio
+async def test_rpc_timeout_identifies_the_request(tmp_path):
+    config = NyanpasuConfig(
+        state_dir=tmp_path, backends={"codex": CodexBackendConfig(options=CodexOptions(rpc_timeout_seconds=1))}
+    )
+    backend = RecordingAppServerBackend(config)
+    with pytest.raises(TimeoutError, match="thread/resume timed out after 1s"):
+        await backend._request_started("thread/resume", {"threadId": "thread-1"})
+    assert not backend._pending
+
+
+@pytest.mark.anyio
+async def test_turn_timeout_reports_deadline_after_interrupt(tmp_path, monkeypatch):
+    backend = RecordingAppServerBackend(NyanpasuConfig(state_dir=tmp_path))
+    interrupt = AsyncMock()
+    monkeypatch.setattr(backend, "_interrupt_turn", interrupt)
+    execution = _target(backend).model_copy(update={"turn_timeout_seconds": 1})
+    with pytest.raises(TimeoutError, match="Codex turn timed out after 1s"):
+        await backend.run_turn(execution=execution, cwd=tmp_path, prompt="review", thread_id=None)
+    interrupt.assert_awaited_once_with(("thread-1", "turn-1"))
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("cancel_during_start", [False, True])
 async def test_cancel_waits_for_native_turn_to_stop(tmp_path, cancel_during_start):
     started, release_start, interrupted = (asyncio.Event() for _ in range(3))

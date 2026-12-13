@@ -436,7 +436,10 @@ class AgentService:
             elif await self._retry_capacity_error(task, exc):
                 raise _RetryScheduled from exc
             else:
-                await to_thread.run_sync(self.store.mark_task_failed, task.task_id, f"{exc}\n{traceback.format_exc()}")
+                summary = traceback.format_exception_only(exc)[0].strip()
+                await to_thread.run_sync(
+                    self.store.mark_task_failed, task.task_id, f"{summary}\n{traceback.format_exc()}"
+                )
                 await self._stop_descendants(task.task_id)
                 if task.kind in MEMORY_TASK_KINDS:
                     await self.memory_plugin.archive_sessions(task)

@@ -9,7 +9,7 @@ import {
   type Page,
   type Diagnostic,
 } from './api';
-import { Copy, Status } from './Entry';
+import { Copy, Status, TaskError } from './Entry';
 import { Download } from './Download';
 import { Transcript } from './Transcript';
 import { Time } from './Time';
@@ -417,7 +417,7 @@ function Tasks({
                 backend={task.backend}
                 execution={task.execution}
               />
-              {task.error && <p className="error-text">{task.error.split('\n')[0]}</p>}
+              {task.error && <TaskError error={task.error} />}
             </div>
             <span>
               {task.action}
