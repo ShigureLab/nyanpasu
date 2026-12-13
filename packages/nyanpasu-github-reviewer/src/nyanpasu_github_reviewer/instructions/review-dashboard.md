@@ -20,7 +20,7 @@ In `summary`, explain what changed for the module or its callers. Keep `review_f
 
 - `interfaces` groups actual public entry points by kind and exact name. For each, link evidence of public use and the change, and describe the effect on callers in one sentence. Exclude internal wiring, dependencies and incidental behavior. Use `{}` if none changed.
 - `similar_prs` comes from a focused search of this repository's open and past PRs by behavior. Use memory or discussion as leads. Check each candidate's PR and diff. Exclude this PR and mere file or keyword matches. Give a URL and one sentence about the overlap or dependency. Use `[]` for no matches, `null` for an unavailable search. Reuse valid results. Links alone warrant no notification or verdict change.
-- For a structural change, use `architecture` to explain what moved and where to look. Add a projection or compact Mermaid source in `architecture_diagram` only when it helps. Use `other` for a concrete check outside these groups. Omit irrelevant sections.
+- Use `architecture` to explain what moved and where to look. Add a projection or compact Mermaid source in `architecture_diagram` only when useful. Use `other` for checks outside these groups. Omit irrelevant sections. Each point is plain text or `{"parts":["检查",{"label":"重启策略","url":"https://…"},"是否生效。"]}`. Convert Markdown links to parts on updates too.
 
 Preserve finding IDs and canonical thread URLs even after resolution or supersession. If a written rule or requirement applies, include its title and verified public permalink in `rule`. Otherwise omit it.
 

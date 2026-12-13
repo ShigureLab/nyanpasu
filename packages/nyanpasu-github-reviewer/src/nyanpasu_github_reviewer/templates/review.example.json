@@ -35,7 +35,16 @@
       }
     ],
     "architecture": [
-      "过去 Handler 保存启动时的配置。现在 ConfigStore 负责替换配置，重点看解析失败后，Handler 是否仍能读到上一次成功的配置。 https://github.com/example/project/blob/0123456789abcdef0123456789abcdef01234567/service/config.py#L40-L48"
+      {
+        "parts": [
+          "过去 Handler 保存启动时的配置。现在由 ",
+          {
+            "label": "ConfigStore",
+            "url": "https://github.com/example/project/blob/0123456789abcdef0123456789abcdef01234567/service/config.py#L40-L48"
+          },
+          " 替换配置，重点看解析失败后，Handler 是否仍能读到上一次成功的配置。"
+        ]
+      }
     ],
     "architecture_diagram": "flowchart LR\n    watcher[文件监听器] -->|触发重载| store[ConfigStore]\n    handler[Handler] -->|每次请求读取配置| store"
   },

@@ -43,7 +43,9 @@
 {% endfor -%}
 {% endif -%}
 {% for point in (data.review_focus[key] if key in data.review_focus else []) -%}
-- {{ point | md_body }}
+- {% for part in (point.parts if point.parts is defined else [point]) -%}
+{{ part.label | md_link(part.url) if part.url is defined else part | md_body }}
+{%- endfor %}
 {% endfor %}
 {% endfor -%}
 #### 相似 PR

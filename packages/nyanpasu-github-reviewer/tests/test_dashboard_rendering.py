@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from html import unescape
 from html.parser import HTMLParser
 
@@ -146,6 +147,39 @@ def test_architecture_diagram_renders_above_its_review_notes(report: dict) -> No
     del focus["architecture"]
     with pytest.raises(ValidationError, match="architecture"):
         validator.validate(report)
+
+
+@pytest.mark.parametrize("section", ["architecture", "other"])
+def test_focus_links_keep_labels_and_adjacent_prose_out_of_the_url(report: dict, section: str) -> None:
+    first = {"label": "重启策略", "url": "https://example.com/controller.py#L2017-L2043"}
+    second = {"label": "共享状态 <T>", "url": "https://example.com/recovery.py?a=1&b=2#L133-L142"}
+    point = {"parts": [first, "根据 Advantages 是否持有", second, "决定重建范围。"]}
+    report["review_focus"] = {"interfaces": {}, "similar_prs": [], section: [point, "检查回退路径。"]}
+    Draft202012Validator(json.loads((TEMPLATES_DIR / "review.schema.json").read_text())).validate(report)
+
+    output, links = render(report)
+    assert [(url, label) for url, label in links if url in (first["url"], second["url"])] == [
+        (first["url"], first["label"]),
+        (second["url"], second["label"]),
+    ]
+    visible = unescape(re.sub(r"<[^>]+>", "", output))
+    assert "- 重启策略根据 Advantages 是否持有共享状态 <T>决定重建范围。\n- 检查回退路径。" in visible
+
+
+def test_focus_rejects_inline_markdown_and_incomplete_named_links(report: dict) -> None:
+    validator = Draft202012Validator(json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
+    markdown = f"[重启策略]({REVIEW_URL})根据"
+    for invalid in (
+        markdown,
+        {"parts": [markdown, {"label": "依据", "url": REVIEW_URL}]},
+        {"parts": []},
+        {"parts": [{"label": "策略"}]},
+        {"parts": [{"label": " ", "url": REVIEW_URL}]},
+        {"parts": [{"label": "策略", "url": "relative/path"}]},
+    ):
+        report["review_focus"]["architecture"] = [invalid]
+        with pytest.raises(ValidationError):
+            validator.validate(report)
 
 
 def test_internal_change_keeps_its_focus_without_inventing_an_interface_or_architecture_change(report: dict) -> None:

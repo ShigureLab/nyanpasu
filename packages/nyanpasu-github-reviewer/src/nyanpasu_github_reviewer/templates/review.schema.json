@@ -266,7 +266,39 @@
     },
     "focusItems": {
       "type": "array",
-      "items": { "type": "string", "pattern": "\\S" }
+      "items": {
+        "oneOf": [
+          { "$ref": "#/$defs/focusText", "pattern": "\\S" },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["parts"],
+            "properties": {
+              "parts": {
+                "type": "array",
+                "contains": { "type": "object" },
+                "items": {
+                  "oneOf": [{ "$ref": "#/$defs/focusText" }, { "$ref": "#/$defs/focusLink" }]
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "focusText": {
+      "type": "string",
+      "description": "Plain prose or bare URLs. Put named links in parts as {label, url}.",
+      "not": { "pattern": "\\]\\(\\s*<?https?://" }
+    },
+    "focusLink": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label", "url"],
+      "properties": {
+        "label": { "type": "string", "pattern": "\\S" },
+        "url": { "type": "string", "pattern": "^https?://[^\\s]+$" }
+      }
     },
     "ciFailure": {
       "type": "object",
