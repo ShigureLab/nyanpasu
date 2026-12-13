@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from nyanpasu_memory.store import SOURCE_BODY_MAX_CHARS
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, field_validator, model_validator
 
 from nyanpasu.targets import ExecutionOverride, ExecutionTarget
 
@@ -176,10 +176,21 @@ class PluginsConfig(BaseModel):
     settings: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
+class MemoryAgentConfig(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    read: tuple[Literal["project", "self"], ...] = ("project", "self")
+    focus: str = ""
+    max_tokens: int = Field(default=800, ge=0, le=8192)
+
+
 class MemoryConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     enabled: bool = True
     consolidate: bool = True
+    language: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64, pattern=r"^[^\r\n\x00]+$")
+    ] = "en"
+    agents: dict[str, MemoryAgentConfig] = Field(default_factory=dict)
     sweep_interval_seconds: float = Field(default=60, gt=0, allow_inf_nan=False)
     idle_after_seconds: float = Field(default=300, ge=0, allow_inf_nan=False)
     max_results_per_search: int = Field(default=10, ge=1, le=100)
@@ -187,6 +198,9 @@ class MemoryConfig(BaseModel):
     source_body_target_chars: int = Field(
         default_factory=lambda data: max(1, data["source_body_max_chars"] * 3 // 4), gt=0, strict=True
     )
+
+    def profile(self, kind: str) -> MemoryAgentConfig:
+        return self.agents.get(kind, MemoryAgentConfig())
 
     @model_validator(mode="after")
     def _source_body_budget(self) -> MemoryConfig:

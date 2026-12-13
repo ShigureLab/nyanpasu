@@ -8,10 +8,11 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from nyanpasu_memory.context import build_memory_context
-from nyanpasu_memory.store import MemorySummary
+from nyanpasu_memory.knowledge import KnowledgePoint
+from nyanpasu_memory.store import KnowledgeBatch
 from test_github_events import issue_comment_payload, pr_payload, pull_request_review_payload, review_comment_payload
 
-from nyanpasu.config import CodexBackendConfig, ModelSettings, NyanpasuConfig
+from nyanpasu.config import CodexBackendConfig, MemoryAgentConfig, ModelSettings, NyanpasuConfig
 from nyanpasu.control_tools import EmptyInput
 from nyanpasu.models import AgentContext, AgentTask, TaskAction
 from nyanpasu.store import StateStore
@@ -304,14 +305,17 @@ async def test_preparation_uses_review_subject_for_memory_instead_of_dashboard_t
         monkeypatch.setattr(module, "fetch_ci_snapshot", lambda *args: CISnapshot(head_sha="head-b"))
         monkeypatch.setattr(module, "_has_skip_review_label", lambda *args: False)
         monkeypatch.setattr(module, "read_review_dashboard", lambda *args: None)
-    unrelated = MemorySummary(
+
+    def points(text: str):
+        return (KnowledgePoint(subject=text, body=text, topics=[], paths=[], symbols=[], audience="project"),)
+
+    unrelated = KnowledgeBatch(
         id="a" * 32,
         domain="shared:github:ExampleOrg/ExampleRepo",
         context_key="github:ExampleOrg/ExampleRepo#2",
         context_generation=1,
-        body="Dashboard publication and verification state.",
-        sources=(),
-        source_revisions={},
+        points=points("Dashboard publication and verification state."),
+        source_revisions={"source": "v1"},
         revision="dashboard-revision",
         updated_at="2026-10-04T00:00:00+00:00",
     )
@@ -319,15 +323,15 @@ async def test_preparation_uses_review_subject_for_memory_instead_of_dashboard_t
         unrelated,
         id="b" * 32,
         context_key="github:ExampleOrg/ExampleRepo#3",
-        body="LoRA adapter receipts verify the loaded weights.",
+        points=points("LoRA adapter receipts verify the loaded weights."),
         revision="adapter-revision",
     )
 
     prepared = await plugin.prepare_task(queued, (), None)
-    result = build_memory_context(prepared, [unrelated, relevant])
+    result = build_memory_context(prepared, [unrelated, relevant], MemoryAgentConfig())
 
-    assert [entry.id for entry in result.selected] == [relevant.id]
-    assert [(entry.id, entry.reason) for entry in result.skipped] == [(unrelated.id, "irrelevant")]
+    assert [entry.id for entry in result.selected] == [next(relevant.entries()).id]
+    assert not result.skipped
     assert "memory_query" in prepared.metadata
 
 

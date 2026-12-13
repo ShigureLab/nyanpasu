@@ -38,6 +38,7 @@ def config_for(
     tmp_path: Path,
     *,
     consolidate: bool = False,
+    language: str = "en",
     enabled: bool = True,
     idle_after_seconds: float = 0,
     sweep_interval_seconds: float = 60,
@@ -58,6 +59,7 @@ def config_for(
             }
         ),
         memory=MemoryConfig(
+            language=language,
             enabled=enabled,
             consolidate=consolidate,
             idle_after_seconds=idle_after_seconds,
@@ -203,7 +205,7 @@ async def test_children_resolve_their_own_targets_and_cannot_expand_memory(tmp_p
             "small-model",
             "low",
         )
-        assert default.memory == ALICE
+        assert default.memory == MemoryAccess(ALICE.read_domains)
         assert independent.memory == grandchild.memory == MemoryAccess()
         assert worker.executions == [default.execution, grandchild.execution]
         assert cheap.executions[-1] == independent.execution

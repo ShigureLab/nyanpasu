@@ -8,6 +8,7 @@ from nyanpasu_memory.context import MEMORY_CONTEXT_MAX_BYTES
 from nyanpasu.models import TaskStatus
 from tests.test_agent import FakeCodex
 from tests.test_hybrid_memory import PUBLIC, config_for, make_agent, task
+from tests.test_memory import point
 
 
 @pytest.mark.anyio
@@ -15,7 +16,7 @@ async def test_resumed_context_passes_only_latest_summary_and_keeps_each_turn_au
     """Verify the service-to-backend boundary, not native model history replacement."""
     worker = FakeCodex(new_session_id="worker-session")
     agent = make_agent(config_for(tmp_path), codex=worker)
-    source = agent.memory.checkpoint_source(
+    agent.memory.checkpoint_source(
         PUBLIC,
         "prior-task",
         context_key="shared",
@@ -34,16 +35,8 @@ async def test_resumed_context_passes_only_latest_summary_and_keeps_each_turn_au
     try:
         for index, text in enumerate(("Original routing decision", "Revised routing decision")):
             snapshot = agent.memory.snapshot_context(PUBLIC, "shared", 1)
-            summary = agent.memory.publish_summary(
-                PUBLIC,
-                "shared",
-                1,
-                body=f"{text}. [Evidence](memory:{source.id})",
-                source_ids=[source.id],
-                source_revisions=snapshot.source_revisions,
-                input_digest=snapshot.input_digest,
-                expected_revision=snapshot.summary.revision if snapshot.summary else None,
-            )
+            batch = agent.memory.publish_knowledge(PUBLIC, snapshot, [point(text)])
+            summary = next(batch.entries())
             versions.append(summary)
             request = task(f"turn-{index}").model_copy(update={"context_key": "shared"})
             result = await agent.run_now(request)

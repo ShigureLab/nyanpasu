@@ -10,6 +10,7 @@ from nyanpasu.models import AgentTask, TaskAction, WorkspaceRef
 from nyanpasu.plugins import PluginRegistry
 from nyanpasu.store import StateStore
 from nyanpasu.web import create_app
+from tests.test_memory import point
 from tests.test_web import FakeAgent
 
 
@@ -31,16 +32,8 @@ def publish_source(service, domain, task_id, *, topics=(), body=None, context_ke
 def publish_summary(service, domain, *, body=None):
     access = MemoryAccess((domain,), domain)
     snapshot = service.snapshot_context(access, "test:context", 1)
-    return service.publish_summary(
-        access,
-        "test:context",
-        1,
-        body=body or f"Context summary for {domain}",
-        source_ids=list(snapshot.source_revisions),
-        source_revisions=snapshot.source_revisions,
-        input_digest=snapshot.input_digest,
-        expected_revision=None,
-    )
+    batch = service.publish_knowledge(access, snapshot, [point(body or f"Knowledge for {domain}")])
+    return next(batch.entries())
 
 
 @pytest.mark.anyio
@@ -89,21 +82,21 @@ async def test_operator_memory_api_lists_all_domains_and_can_narrow_to_task(tmp_
             "private:bob": 1,
         }
         assert {topic["name"] for topic in page["topics"]} == {"tests", "alice-topic", "bob-topic"}
-        assert page["summary_count"] == 3
-        assert {summary["id"] for summary in page["summaries"]} == {
+        assert len(page["knowledge"]) == 3
+        assert {summary["id"] for summary in page["knowledge"]} == {
             public_summary.id,
             own_summary.id,
             other_summary.id,
         }
-        assert all(not summary["stale"] for summary in page["summaries"])
+        assert all(not summary["stale"] for summary in page["knowledge"])
         assert all(source["complete"] for source in page["items"])
         assert all({"body", "key", "applies_to", "merged_from"}.isdisjoint(source) for source in page["items"])
         selected = (await client.get("/api/memory?domain=private:alice&q=guidance&topic=alice-topic")).json()
         assert [source["id"] for source in selected["items"]] == [own.id]
-        assert selected["count"] == selected["summary_count"] == 1
+        assert selected["count"] == len(selected["knowledge"]) == 1
         assert selected["domains"] == page["domains"]
         assert selected["topics"] == [{"name": "alice-topic", "count": 1}]
-        assert [summary["id"] for summary in selected["summaries"]] == [own_summary.id]
+        assert [summary["id"] for summary in selected["knowledge"]] == [own_summary.id]
         assert (await client.get("/api/memory?domain=private:alice&q=bob&topic=alice-topic")).json()["items"] == []
         assert (await client.get("/api/memory?domain=private:alice&q=guidance&topic=bob-topic")).json()["items"] == []
         assert (await client.get("/api/memory?domain=private:missing")).status_code == 404
@@ -123,7 +116,7 @@ async def test_operator_memory_api_lists_all_domains_and_can_narrow_to_task(tmp_
         authorized = await client.get("/api/memory?task_id=private-task&owner=bob")
         assert authorized.status_code == 200
         assert {source["id"] for source in authorized.json()["items"]} == {public.id, own.id}
-        assert {summary["id"] for summary in authorized.json()["summaries"]} == {
+        assert {summary["id"] for summary in authorized.json()["knowledge"]} == {
             public_summary.id,
             own_summary.id,
         }
@@ -131,10 +124,10 @@ async def test_operator_memory_api_lists_all_domains_and_can_narrow_to_task(tmp_
         assert "carol" not in authorized.text
         own_only = (await client.get("/api/memory?task_id=private-task&domain=private:alice")).json()
         assert [source["id"] for source in own_only["items"]] == [own.id]
-        assert own_only["count"] == own_only["summary_count"] == 1
+        assert own_only["count"] == len(own_only["knowledge"]) == 1
         assert own_only["domains"] == authorized.json()["domains"]
         assert {domain["id"] for domain in own_only["domains"]} == {"public", "private:alice"}
-        assert [summary["id"] for summary in own_only["summaries"]] == [own_summary.id]
+        assert [summary["id"] for summary in own_only["knowledge"]] == [own_summary.id]
         detail = await client.get(f"/api/memory/{own.id}?task_id=private-task")
         assert detail.status_code == 200
         assert detail.json()["body"] == own.body
@@ -143,8 +136,8 @@ async def test_operator_memory_api_lists_all_domains_and_can_narrow_to_task(tmp_
         assert (await client.get(f"/api/memory/{other.id}?task_id=private-task&domain=private:bob")).status_code == 404
         assert (await client.get("/api/memory?task_id=missing")).status_code == 404
         empty = (await client.get("/api/memory?task_id=no-memory")).json()
-        assert empty["items"] == empty["summaries"] == empty["domains"] == empty["topics"] == []
-        assert empty["count"] == empty["summary_count"] == 0
+        assert empty["items"] == empty["knowledge"] == empty["domains"] == empty["topics"] == []
+        assert empty["count"] == len(empty["knowledge"]) == 0
         assert (await client.get("/api/memory?task_id=no-memory&domain=public")).status_code == 404
         assert (await client.get(f"/api/memory/{public.id}?task_id=no-memory")).status_code == 404
         assert (await client.post("/api/memory", json={})).status_code == 405
@@ -159,6 +152,7 @@ def test_tokenless_dashboard_rejects_private_corpus_without_task_history(tmp_pat
     if publication == "source":
         publish_source(memory, "private:alice", "retained-private-source")
     else:
+        publish_source(memory, "private:alice", "evidence")
         publish_summary(memory, "private:alice")
     assert StateStore(config.db_path).recent_tasks() == []
     with pytest.raises(ValueError, match="non-public history requires"):
@@ -174,7 +168,7 @@ async def test_memory_api_publishes_complete_sources_and_reports_stale_summary(t
         memory, "public", "python-tests", topics=("python", "tests"), body="Use shared pytest fixtures."
     )
     runtime = publish_source(memory, "public", "runtime-checks", topics=("runtime",), context_key="test:runtime")
-    publish_summary(memory, "public", body=f"[Python tests](memory:{first.id})")
+    publish_summary(memory, "public", body="Python tests")
     pending = memory.checkpoint_source(
         access,
         "not-yet-published",
@@ -192,7 +186,7 @@ async def test_memory_api_publishes_complete_sources_and_reports_stale_summary(t
         result = (await client.get("/api/memory?q=fixture&topic=python")).json()
         assert [source["id"] for source in result["items"]] == [first.id]
         assert result["items"][0]["revision"] == first.revision
-        assert result["summaries"][0]["stale"] is False
+        assert result["knowledge"][0]["stale"] is False
         assert (await client.get("/api/memory?limit=1")).json()["has_more"] is True
         assert (await client.get("/api/memory?topic=not-present")).json()["items"] == []
         page = await client.get("/api/memory")
@@ -213,7 +207,7 @@ async def test_memory_api_publishes_complete_sources_and_reports_stale_summary(t
         )
         retained = (await client.get(f"/api/memory/{first.id}")).json()
         assert retained["body"] == first.body and retained["revision"] == first.revision
-        assert (await client.get("/api/memory")).json()["summaries"][0]["stale"] is False
+        assert (await client.get("/api/memory")).json()["knowledge"][0]["stale"] is False
         completed = memory.checkpoint_source(
             access,
             "python-followup",
@@ -240,7 +234,7 @@ async def test_memory_api_publishes_complete_sources_and_reports_stale_summary(t
         updated = (await client.get("/api/memory")).json()
         assert updated["count"] == 2
         assert {source["id"] for source in updated["items"]} == {first.id, runtime.id}
-        assert updated["summaries"][0]["stale"] is True
+        assert updated["knowledge"][0]["stale"] is True
 
 
 @pytest.mark.anyio
@@ -253,8 +247,8 @@ async def test_disabled_memory_hides_existing_sources_and_summaries(tmp_path):
     async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as client:
         data = (await client.get("/api/memory")).json()
         assert data["enabled"] is False
-        assert data["items"] == data["summaries"] == data["domains"] == data["topics"] == []
-        assert data["count"] == data["summary_count"] == 0
+        assert data["items"] == data["knowledge"] == data["domains"] == data["topics"] == []
+        assert data["count"] == len(data["knowledge"]) == 0
         assert (await client.get("/api/memory?domain=public")).json() == data
         assert (await client.get("/api/memory?domain=private:unknown")).json() == data
         assert (await client.get(f"/api/memory/{source.id}")).status_code == 404
@@ -296,6 +290,9 @@ async def test_task_memory_injections_preserve_turn_evidence_and_require_authent
         assert (await client.get("/api/memory/injections?task_id=missing")).status_code == 404
         limited = (await client.get(url + "&limit=1")).json()
         assert limited["has_more"] is True
+        next_page = (await client.get(url + "&limit=1&offset=1")).json()
+        assert next_page["items"] and next_page["items"] != limited["items"]
+        assert next_page["has_more"] is False
         assert [item["turn_id"] for item in limited["items"]] == ["new"]
         result = (await client.get(url)).json()
         assert (await client.get(url + "&domain=private:unknown")).json() == result
@@ -317,3 +314,51 @@ async def test_task_memory_injections_preserve_turn_evidence_and_require_authent
         headers={"Authorization": "Bearer operator-token"},
     ) as client:
         assert (await client.get(url)).json() == {"items": [], "has_more": False}
+
+
+@pytest.mark.anyio
+async def test_knowledge_pages_search_and_role_filter_cannot_expand_scope(tmp_path):
+    config = NyanpasuConfig(state_dir=tmp_path, memory={"language": "zh-CN"})
+    memory = MemoryService(config.memory_dir)
+    access = MemoryAccess(("public",), "public")
+    publish_source(memory, "public", "source")
+    publish_source(memory, "public", "second", context_key="second")
+    snapshot = memory.snapshot_context(access, "test:context", 1)
+    memory.publish_knowledge(
+        access,
+        snapshot,
+        [
+            point("项目事实", paths=["tests/use.py"], symbols=["ProjectCall"]),
+            point("分类条件", audience="router"),
+            point("角色信息", audience="review"),
+        ],
+    )
+    StateStore(config.db_path).record_task(
+        AgentTask(
+            task_id="router",
+            kind="router",
+            action=TaskAction.RUN,
+            context_key="task",
+            prompt="test",
+            execution=config.resolve_execution(),
+            memory=access,
+        )
+    )
+    app = create_app(config, agent=FakeAgent(), plugin_registry=PluginRegistry())
+    async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as client:
+
+        def ids(page, field):
+            return {item["id"] for item in page[field]}
+
+        first = (await client.get("/api/memory?limit=1")).json()
+        second = (await client.get("/api/memory?limit=1&offset=1&knowledge_offset=1")).json()
+        assert first["knowledge_matches"] == first["knowledge_count"] == 3
+        assert first["language"] == "zh-CN"
+        for field in ("knowledge", "items"):
+            assert ids(first, field).isdisjoint(ids(second, field)) and len(second[field]) == 1
+        for term in ("项目", "USE.py", "projectCall"):
+            matched = (await client.get("/api/memory", params={"knowledge_q": term})).json()
+            assert matched["knowledge_matches"] == 1 and matched["knowledge"][0]["body"] == "项目事实"
+        denied = (await client.get("/api/memory?task_id=router&audience=review")).json()
+        assert denied["knowledge"] == [] and denied["audiences"] == ["project", "router"]
+        assert denied["knowledge_count"] == 2

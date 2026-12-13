@@ -16,16 +16,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from nyanpasu_memory.knowledge import Knowledge, KnowledgeOutput, KnowledgePoint
 from nyanpasu_memory.search import bm25_scores, tokenize, topic_terms
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Sequence
+    from collections.abc import Generator, Iterator, Sequence
 
 logger = logging.getLogger(__name__)
 SOURCE_BODY_MAX_CHARS = 16_000
-SUMMARY_MAX_BYTES = 1_024
+MEMORY_FORMAT = 3
 _ID = re.compile(r"[0-9a-f]{32}\Z")
-_SUMMARY_REFERENCE = re.compile(r"\bmemory:([^\s<>()\[\]`\"']+)")
 
 
 class MemoryDenied(PermissionError):
@@ -38,10 +38,6 @@ class MemoryNotFound(LookupError):
 
 class MemoryConflict(ValueError):
     """A background result was computed from an outdated memory snapshot."""
-
-
-class SummaryTooLarge(ValueError):
-    """The complete rendered summary exceeds its injection budget."""
 
 
 def _strings(values: Sequence[str], field: str, *, casefold: bool = False) -> tuple[str, ...]:
@@ -125,24 +121,41 @@ class MemorySourceCheckpoint(MemorySource):
 
 
 @dataclass(frozen=True)
-class MemorySummary:
+class KnowledgeBatch:
+    """All conclusions drawn from one version of a source, committed together."""
+
     id: str
     domain: str
     context_key: str
     context_generation: int
-    body: str
-    sources: tuple[str, ...]
+    points: tuple[KnowledgePoint, ...]
     source_revisions: dict[str, str]
     revision: str
     updated_at: str
     stale: bool = False
 
     @property
+    def sources(self) -> tuple[str, ...]:
+        return tuple(self.source_revisions)
+
+    @property
     def input_digest(self) -> str:
         return _source_digest(self.source_revisions)
 
-    def to_dict(self) -> dict[str, Any]:
-        return {**asdict(self), "sources": list(self.sources), "input_digest": self.input_digest}
+    def entries(self) -> Iterator[Knowledge]:
+        for point in self.points:
+            key = [self.id, point.audience, point.subject.casefold()]
+            yield Knowledge(
+                **point.model_dump(),
+                id=hashlib.sha256(_json(key)).hexdigest()[:32],
+                revision=hashlib.sha256(_json([point.model_dump(), self.source_revisions])).hexdigest(),
+                domain=self.domain,
+                context_key=self.context_key,
+                context_generation=self.context_generation,
+                sources=list(self.sources),
+                updated_at=self.updated_at,
+                stale=self.stale,
+            )
 
 
 @dataclass(frozen=True)
@@ -151,7 +164,7 @@ class MemorySnapshot:
     context_key: str
     context_generation: int
     sources: tuple[MemorySource, ...]
-    summary: MemorySummary | None
+    knowledge: KnowledgeBatch | None
 
     @property
     def source_revisions(self) -> dict[str, str]:
@@ -172,24 +185,6 @@ def _source_digest(revisions: dict[str, str]) -> str:
 
 def _source_id(domain: str, context_key: str, context_generation: int) -> str:
     return hashlib.sha256(_json(["source", domain, context_key, context_generation])).hexdigest()[:32]
-
-
-def _summary_id(domain: str, context_key: str, context_generation: int) -> str:
-    return hashlib.sha256(_json(["summary", domain, context_key, context_generation])).hexdigest()[:32]
-
-
-def _summary_block(summary_id: str, body: str) -> str:
-    return json.dumps({"id": summary_id, "body": body}, ensure_ascii=False, separators=(",", ":"))
-
-
-def validate_summary_block(summary_id: str, body: str) -> None:
-    size = len(_summary_block(summary_id, body).encode("utf-8"))
-    if size > SUMMARY_MAX_BYTES:
-        raise SummaryTooLarge(f"rendered memory summary is {size} bytes; maximum is {SUMMARY_MAX_BYTES} bytes")
-
-
-def summary_block(summary: MemorySummary) -> str:
-    return _summary_block(summary.id, summary.body)
 
 
 def _context(context_key: str, context_generation: int) -> tuple[str, int]:
@@ -247,22 +242,32 @@ def _input_digest(value: str) -> str:
     return value
 
 
-def _markdown(record: MemorySourceCheckpoint | MemorySummary) -> bytes:
+def _serialize(record: MemorySourceCheckpoint | KnowledgeBatch) -> bytes:
+    if isinstance(record, KnowledgeBatch):
+        return _json(
+            {
+                "id": record.id,
+                "context_key": record.context_key,
+                "context_generation": record.context_generation,
+                "source_revisions": record.source_revisions,
+                "updated_at": record.updated_at,
+                "points": [point.model_dump() for point in record.points],
+            }
+        )
     data = asdict(record)
-    for name in ("domain", "revision", "body", "stale"):
-        data.pop(name, None)
-    if isinstance(record, MemorySourceCheckpoint) and record.compacting is None:
+    for name in ("domain", "revision", "body"):
+        data.pop(name)
+    if record.compacting is None:
         data.pop("compacting")
-    data["kind"] = "source" if isinstance(record, MemorySourceCheckpoint) else "summary"
-    # JSON frontmatter is also valid YAML. Markdown remains the only body store.
+    data["kind"] = "source"
     return ("---\n" + json.dumps(data, ensure_ascii=False, indent=2) + "\n---\n\n" + record.body + "\n").encode()
 
 
-_Record = TypeVar("_Record", bound=MemorySourceCheckpoint | MemorySummary)
+_Record = TypeVar("_Record", MemorySourceCheckpoint, KnowledgeBatch)
 
 
 def _with_revision(record: _Record) -> _Record:
-    return replace(record, revision=hashlib.sha256(_markdown(record)).hexdigest())
+    return replace(record, revision=hashlib.sha256(_serialize(record)).hexdigest())
 
 
 def _published(checkpoint: MemorySourceCheckpoint) -> MemorySource:
@@ -270,9 +275,9 @@ def _published(checkpoint: MemorySourceCheckpoint) -> MemorySource:
 
 
 class MemoryService:
-    """One rolling account and derived summary per audience and context generation.
+    """One rolling account and its knowledge per audience and context generation.
 
-    A domain manifest points to immutable Markdown objects. Source progress and
+    A domain manifest points to immutable objects. Source progress and
     its draft body commit together; only complete accounts enter recall. The
     last complete account stays visible while new evidence is being extracted.
     A completed empty account is retained as a receipt, but never recalled.
@@ -289,6 +294,11 @@ class MemoryService:
     def list_domains(self) -> tuple[str, ...]:
         """List the audiences present in committed memory manifests."""
         return tuple(sorted(json.loads(path.read_text())["domain"] for path in self.root.glob("*/manifest.json")))
+
+    def validate_format(self) -> None:
+        for domain in self.list_domains():
+            with self._locked(domain) as directory:
+                self._manifest(directory, domain)
 
     @contextlib.contextmanager
     def _locked(self, domain: str, *, write: bool = False) -> Generator[Path]:
@@ -316,10 +326,17 @@ class MemoryService:
     def _manifest(directory: Path, domain: str) -> dict[str, Any]:
         path = directory / "manifest.json"
         if not path.exists():
-            return {"domain": domain, "sources": {}, "drafts": {}, "summaries": {}}
+            return {
+                "version": MEMORY_FORMAT,
+                "domain": domain,
+                "sources": {},
+                "drafts": {},
+                "knowledge": {},
+                "aliases": {},
+            }
         manifest = json.loads(path.read_text())
-        manifest.setdefault("summaries", {})
-        manifest.setdefault("aliases", {})
+        if manifest.get("version") != MEMORY_FORMAT or manifest["domain"] != domain:
+            raise ValueError(f"Unsupported memory manifest in {directory}. Migrate it before starting the service.")
         return manifest
 
     @staticmethod
@@ -332,10 +349,6 @@ class MemoryService:
         data, body, revision = self._object(directory, filename)
         if data.pop("kind") != "source":
             raise ValueError("memory source references a non-source object")
-        data.setdefault("context_key", data["task_id"])
-        data.setdefault("context_generation", 1)
-        data.setdefault("source_order", 0)
-        data.setdefault("task_digests", {data["task_id"]: data["input_digest"]} if data["complete"] else {})
         for name in ("topics", "sources"):
             data[name] = tuple(data[name])
         return MemorySourceCheckpoint(domain=domain, body=body, revision=revision, **data)
@@ -351,18 +364,14 @@ class MemoryService:
             )
         )
 
-    def _summary(self, directory: Path, domain: str, filename: str, sources) -> MemorySummary:
-        data, body, revision = self._object(directory, filename)
-        if data.pop("kind") != "summary":
-            raise ValueError("memory summary references a non-summary object")
-        data["sources"] = tuple(data["sources"])
-        summary = MemorySummary(domain=domain, body=body, revision=revision, **data)
-        current = {
-            source.id: source.content_revision
-            for source in sources
-            if (source.context_key, source.context_generation) == (summary.context_key, summary.context_generation)
-        }
-        return replace(summary, stale=summary.source_revisions != current)
+    @staticmethod
+    def _batch(directory: Path, domain: str, filename: str, revisions: dict[str, str]) -> KnowledgeBatch:
+        raw = (directory / "objects" / filename).read_bytes()
+        data = json.loads(raw)
+        data["points"] = tuple(KnowledgePoint.model_validate(item) for item in data["points"])
+        return KnowledgeBatch(
+            domain=domain, revision=hashlib.sha256(raw).hexdigest(), stale=data["source_revisions"] != revisions, **data
+        )
 
     def list_sources(self, access: MemoryAccess, *, include_empty: bool = False) -> list[MemorySource]:
         result = []
@@ -378,7 +387,7 @@ class MemoryService:
             for domain in access.read_domains:
                 with self._locked(domain) as directory:
                     manifest = self._manifest(directory, domain)
-                    identity = manifest.get("aliases", {}).get(source_id, source_id)
+                    identity = manifest["aliases"].get(source_id, source_id)
                     filename = manifest["sources"].get(identity)
                     if filename:
                         source = self._checkpoint(directory, domain, filename)
@@ -387,7 +396,7 @@ class MemoryService:
         raise MemoryNotFound("memory source not found")
 
     def search(
-        self, access: MemoryAccess, query: str, *, topics: Sequence[str] = (), limit: int = 10
+        self, access: MemoryAccess, query: str, *, topics: Sequence[str] = (), limit: int = 10, offset: int = 0
     ) -> list[MemorySource]:
         if not isinstance(query, str) or len(query) > 8192:
             raise ValueError("query must be text of at most 8192 characters")
@@ -396,7 +405,7 @@ class MemoryService:
         required_topics = set(_strings(topics, "topics", casefold=True))
         sources = [source for source in self.list_sources(access) if required_topics.issubset(source.topics)]
         if not query.strip():
-            return sources[:limit]
+            return sources[offset : offset + limit]
 
         # Exact context/task lookup also resolves older tasks in a rolling account.
         # Provenance must not inflate document length or keyword frequency.
@@ -412,7 +421,7 @@ class MemoryService:
             )
         ]
         if exact:
-            return exact[:limit]
+            return exact[offset : offset + limit]
 
         scores = bm25_scores(
             set(tokenize(query)),
@@ -429,7 +438,7 @@ class MemoryService:
         )
         matches = [(score, source) for score, source in zip(scores, sources, strict=True) if score > 0]
         matches.sort(key=lambda item: (-item[0], item[1].title.casefold(), item[1].id))
-        return [source for _, source in matches[:limit]]
+        return [source for _, source in matches[offset : offset + limit]]
 
     def record_participation(
         self, access: MemoryAccess, context_key: str, observations: Sequence[Participation]
@@ -496,16 +505,16 @@ class MemoryService:
             choices.setdefault(item["actor"].casefold(), {**item, "context": context, "topics": topics})
         return list(choices.values())
 
-    def list_summaries(self, access: MemoryAccess) -> list[MemorySummary]:
+    def knowledge_batches(self, access: MemoryAccess) -> list[KnowledgeBatch]:
         result = []
         for domain in access.read_domains:
             with self._locked(domain) as directory:
                 manifest = self._manifest(directory, domain)
-                sources = self._sources(directory, domain, manifest)
-                result.extend(
-                    self._summary(directory, domain, filename, sources) for filename in manifest["summaries"].values()
-                )
-        return sorted(result, key=lambda item: (item.domain, item.context_key, item.context_generation))
+                revisions = {s.id: s.content_revision for s in self._sources(directory, domain, manifest)}
+                for key, filename in manifest["knowledge"].items():
+                    current = {key: revisions[key]} if key in revisions else {}
+                    result.append(self._batch(directory, domain, filename, current))
+        return result
 
     def describe(self, access: MemoryAccess) -> dict[str, Any]:
         sources = self.list_sources(access)
@@ -515,7 +524,6 @@ class MemoryService:
             "count": len(sources),
             "domains": [{"id": domain, "count": domains[domain]} for domain in access.read_domains],
             "topics": [{"name": topic, "count": count} for topic, count in sorted(topics.items())],
-            "summary_count": len(self.list_summaries(access)),
         }
 
     def source_state(
@@ -643,221 +651,84 @@ class MemoryService:
         self,
         access: MemoryAccess,
         source: MemorySourceCheckpoint,
-        summary: MemorySummary,
+        knowledge: KnowledgeBatch,
         *,
         expected_source_revision: str | None,
-        expected_summary_revision: str | None,
+        expected_knowledge_revision: str | None,
     ) -> None:
-        """Commit a fresh account and its summary together; failed rebuilds leave live memory intact."""
+        """Commit a fresh account and its conclusions in one manifest revision."""
         domain = self._write_domain(access)
-        if source.domain != domain or summary.domain != domain or not source.complete:
+        if source.domain != domain or knowledge.domain != domain or not source.complete:
             raise ValueError("rebuilt memory must be complete and in the maintenance audience")
-        if (source.context_key, source.context_generation) != (summary.context_key, summary.context_generation):
-            raise ValueError("rebuilt source and summary must belong to the same context")
-        if summary.source_revisions != ({source.id: source.content_revision} if source.body else {}):
-            raise MemoryConflict("rebuilt summary does not match its source")
+        if source.id != knowledge.id or knowledge.source_revisions != (
+            {source.id: source.content_revision} if source.body else {}
+        ):
+            raise MemoryConflict("rebuilt knowledge does not match its source")
         with self._locked(domain, write=True) as directory:
             manifest = self._manifest(directory, domain)
             filename = manifest["drafts"].get(source.id) or manifest["sources"].get(source.id)
             previous = self._checkpoint(directory, domain, filename) if filename else None
-            filename = manifest["summaries"].get(summary.id)
-            prior_summary = (
-                self._summary(directory, domain, filename, self._sources(directory, domain, manifest))
-                if filename
-                else None
-            )
-            # Recovery can arrive after the manifest commit but before task completion.
-            if previous == source and prior_summary == summary:
+            snapshot = self._snapshot(directory, manifest, source.context_key, source.context_generation)
+            if previous == source and snapshot.knowledge == knowledge:
                 return
             self._check_revision(previous, expected_source_revision)
-            self._check_revision(prior_summary, expected_summary_revision)
+            self._check_revision(snapshot.knowledge, expected_knowledge_revision)
             manifest["sources"][source.id] = self._save_object(directory, source)
-            manifest["summaries"][summary.id] = self._save_object(directory, summary)
+            manifest["knowledge"][source.id] = self._save_object(directory, knowledge)
             manifest["drafts"].pop(source.id, None)
             self._commit(directory, manifest)
 
-    def bind_source_contexts(self, access: MemoryAccess, mapping: dict[str, tuple[str, int, float]]) -> int:
-        """Upgrade account scopes and summary content fingerprints without losing evidence."""
-        domain = self._write_domain(access)
-        with self._locked(domain, write=True) as directory:
-            manifest = self._manifest(directory, domain)
-            summaries_changed = False
-            sources = self._sources(directory, domain, manifest)
-            for identity, filename in tuple(manifest["summaries"].items()):
-                data, body, revision = self._object(directory, filename)
-                scoped = [
-                    source
-                    for source in sources
-                    if (source.context_key, source.context_generation)
-                    == (data["context_key"], data["context_generation"])
-                ]
-                content_revisions = {source.id: source.content_revision for source in scoped}
-                if data["source_revisions"] == {source.id: source.revision for source in scoped} and (
-                    data["source_revisions"] != content_revisions
-                ):
-                    data.pop("kind")
-                    data["sources"] = tuple(data["sources"])
-                    summary = MemorySummary(domain=domain, body=body, revision=revision, **data)
-                    summary = _with_revision(replace(summary, source_revisions=content_revisions))
-                    manifest["summaries"][identity] = self._save_object(directory, summary)
-                    summaries_changed = True
-            groups: dict[str, list[MemorySourceCheckpoint]] = {}
-            changed: set[str] = set()
-            for identity, filename in manifest["sources"].items():
-                data, _, _ = self._object(directory, filename)
-                checkpoint = self._checkpoint(directory, domain, filename)
-                if "context_key" not in data:
-                    if checkpoint.task_id not in mapping:
-                        continue
-                    key, generation, order = mapping[checkpoint.task_id]
-                    key, generation = _context(key, generation)
-                    checkpoint = replace(
-                        checkpoint,
-                        context_key=key,
-                        context_generation=generation,
-                        source_order=_source_order(order),
-                    )
-                target = _source_id(domain, checkpoint.context_key, checkpoint.context_generation)
-                groups.setdefault(target, []).append(checkpoint)
-                if identity != target or "task_digests" not in data:
-                    changed.add(checkpoint.task_id)
-
-            aliases = manifest.setdefault("aliases", {})
-            for target, checkpoints in groups.items():
-                if not any(checkpoint.task_id in changed for checkpoint in checkpoints):
-                    continue
-                ordered = sorted(checkpoints, key=lambda checkpoint: (checkpoint.source_order, checkpoint.task_id))
-                latest = ordered[-1]
-                retained = [checkpoint for checkpoint in ordered if checkpoint.body]
-                body = (
-                    retained[0].body
-                    if len(retained) == 1
-                    else "\n\n".join(f"## {checkpoint.title}\n\n{checkpoint.body}" for checkpoint in retained)
-                )
-                merged = _with_revision(
-                    replace(
-                        latest,
-                        id=target,
-                        body=body,
-                        topics=_strings(
-                            tuple(topic for checkpoint in ordered for topic in checkpoint.topics), "topics"
-                        ),
-                        sources=_strings(
-                            tuple(source for checkpoint in ordered for source in checkpoint.sources), "sources"
-                        ),
-                        task_digests={
-                            task_id: digest
-                            for checkpoint in ordered
-                            for task_id, digest in checkpoint.task_digests.items()
-                        },
-                    )
-                )
-                for checkpoint in ordered:
-                    manifest["sources"].pop(checkpoint.id)
-                    if checkpoint.id != target:
-                        aliases[checkpoint.id] = target
-                manifest["sources"][target] = self._save_object(directory, merged)
-
-            # A legacy draft describes just one task, not the whole rolling account.
-            # Leave it unprocessed so maintenance restarts from the published history.
-            for identity, filename in tuple(manifest["drafts"].items()):
-                data, _, _ = self._object(directory, filename)
-                if "task_digests" not in data and data["task_id"] in mapping:
-                    manifest["drafts"].pop(identity)
-                    changed.add(data["task_id"])
-                    key, generation, _ = mapping[data["task_id"]]
-                    target = _source_id(
-                        domain, data.get("context_key", key), data.get("context_generation", generation)
-                    )
-                    published_filename = manifest["sources"].get(target)
-                    if published_filename:
-                        published = self._checkpoint(directory, domain, published_filename)
-                        task_digests = dict(published.task_digests)
-                        if task_digests.pop(data["task_id"], None) is not None:
-                            retryable = _with_revision(replace(published, task_digests=task_digests))
-                            manifest["sources"][target] = self._save_object(directory, retryable)
-            if changed or summaries_changed or "navigation" in manifest:
-                self._commit(directory, manifest)
-        return len(changed)
+    def _snapshot(self, directory: Path, manifest: dict, key: str, generation: int) -> MemorySnapshot:
+        domain = manifest["domain"]
+        identity = _source_id(domain, key, generation)
+        filename = manifest["sources"].get(identity)
+        source = self._checkpoint(directory, domain, filename) if filename else None
+        sources = (_published(source),) if source and source.complete and source.body else ()
+        filename = manifest["knowledge"].get(identity)
+        revisions = {item.id: item.content_revision for item in sources}
+        batch = self._batch(directory, domain, filename, revisions) if filename else None
+        return MemorySnapshot(domain, key, generation, sources, batch)
 
     def snapshot_context(self, access: MemoryAccess, context_key: str, context_generation: int) -> MemorySnapshot:
         domain = self._write_domain(access)
-        context_key, context_generation = _context(context_key, context_generation)
         with self._locked(domain) as directory:
-            manifest = self._manifest(directory, domain)
-            sources = tuple(
-                source
-                for source in self._sources(directory, domain, manifest)
-                if (source.context_key, source.context_generation) == (context_key, context_generation)
+            return self._snapshot(
+                directory, self._manifest(directory, domain), *_context(context_key, context_generation)
             )
-            filename = manifest["summaries"].get(_summary_id(domain, context_key, context_generation))
-            summary = self._summary(directory, domain, filename, sources) if filename else None
-            return MemorySnapshot(domain, context_key, context_generation, sources, summary)
 
-    def publish_summary(
-        self,
-        access: MemoryAccess,
-        context_key: str,
-        context_generation: int,
-        *,
-        body: str,
-        source_ids: Sequence[str],
-        source_revisions: dict[str, str],
-        input_digest: str,
-        expected_revision: str | None = None,
-        candidate_ids: Sequence[str] | None = None,
-    ) -> MemorySummary:
+    def publish_knowledge(
+        self, access: MemoryAccess, snapshot: MemorySnapshot, points: Sequence[KnowledgePoint]
+    ) -> KnowledgeBatch:
         domain = self._write_domain(access)
-        context_key, context_generation = _context(context_key, context_generation)
-        identity = _summary_id(domain, context_key, context_generation)
-        body = _body(body)
-        validate_summary_block(identity, body)
-        source_ids = _strings(source_ids, "source_ids")
-        candidates = set(source_revisions if candidate_ids is None else _strings(candidate_ids, "candidate_ids"))
-        if not set(source_ids).issubset(candidates) or not candidates.issubset(source_revisions):
-            raise ValueError("summary must reference only supplied source candidates")
-        if any(not _ID.fullmatch(source_id) for source_id in source_ids):
-            raise ValueError("summary source IDs must identify memory sources")
-        if not set(_SUMMARY_REFERENCE.findall(body)).issubset(source_ids):
-            raise ValueError("summary contains an undeclared memory source reference")
-        if _input_digest(input_digest) != _source_digest(source_revisions):
-            raise ValueError("summary input digest does not match its source revisions")
+        key, generation = _context(snapshot.context_key, snapshot.context_generation)
+        identity = _source_id(domain, key, generation)
+        if domain != snapshot.domain or (points and not snapshot.sources):
+            raise ValueError("knowledge requires authorized evidence")
+        KnowledgeOutput(items=list(points))
         with self._locked(domain, write=True) as directory:
             manifest = self._manifest(directory, domain)
-            sources = tuple(
-                source
-                for source in self._sources(directory, domain, manifest)
-                if (source.context_key, source.context_generation) == (context_key, context_generation)
-            )
-            current = {source.id: source.content_revision for source in sources}
-            if source_revisions != current:
-                raise MemoryConflict("summary sources changed; read a fresh context snapshot")
-            filename = manifest["summaries"].get(identity)
-            previous = self._summary(directory, domain, filename, sources) if filename else None
-            if (
-                previous
-                and previous.body == body
-                and previous.sources == source_ids
-                and previous.source_revisions == source_revisions
-            ):
-                return previous
-            self._check_revision(previous, expected_revision)
-            summary = _with_revision(
-                MemorySummary(
+            current = self._snapshot(directory, manifest, key, generation)
+            if current.source_revisions != snapshot.source_revisions:
+                raise MemoryConflict("knowledge sources changed; read a fresh context snapshot")
+            prior = current.knowledge
+            if prior and not prior.stale and prior.points == tuple(points):
+                return prior
+            self._check_revision(prior, snapshot.knowledge.revision if snapshot.knowledge else None)
+            batch = _with_revision(
+                KnowledgeBatch(
                     id=identity,
                     domain=domain,
-                    context_key=context_key,
-                    context_generation=context_generation,
-                    body=body,
-                    sources=source_ids,
-                    source_revisions=dict(source_revisions),
+                    context_key=key,
+                    context_generation=generation,
+                    points=tuple(points),
+                    source_revisions=current.source_revisions,
                     revision="",
                     updated_at=datetime.now(UTC).isoformat(),
                 )
             )
-            manifest["summaries"][identity] = self._save_object(directory, summary)
+            manifest["knowledge"][identity] = self._save_object(directory, batch)
             self._commit(directory, manifest)
-            return summary
+            return batch
 
     @staticmethod
     def _check_revision(previous, expected_revision: str | None) -> None:
@@ -884,25 +755,25 @@ class MemoryService:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
 
-    def _save_object(self, directory: Path, record: MemorySourceCheckpoint | MemorySummary) -> str:
+    def _save_object(self, directory: Path, record: MemorySourceCheckpoint | KnowledgeBatch) -> str:
         objects = directory / "objects"
         objects.mkdir(exist_ok=True, mode=0o700)
-        filename = f"{record.id}-{record.revision}.md"
+        ext = "md" if isinstance(record, MemorySourceCheckpoint) else "json"
+        filename = f"{record.id}-{record.revision}.{ext}"
         path = objects / filename
         if not path.exists():
-            self._atomic_write(path, _markdown(record))
+            self._atomic_write(path, _serialize(record))
         return filename
 
     def _commit(self, directory: Path, manifest) -> None:
-        manifest.pop("navigation", None)
         self._atomic_write(directory / "manifest.json", _json(manifest))
         # The manifest is the commit boundary. Garbage collection cannot turn a
         # successful publication into a failed job or make orphan files visible.
         live = (
-            set(manifest["sources"].values()) | set(manifest["drafts"].values()) | set(manifest["summaries"].values())
+            set(manifest["sources"].values()) | set(manifest["drafts"].values()) | set(manifest["knowledge"].values())
         )
         try:
-            for path in (directory / "objects").glob("*.md"):
+            for path in (directory / "objects").iterdir():
                 if path.name not in live:
                     path.unlink()
         except OSError:

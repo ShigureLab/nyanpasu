@@ -174,7 +174,7 @@ async def test_empty_account_advances_receipts_without_a_summary_job(tmp_path, m
         assert [kind for kind, _ in model.events] == ["extraction"]
         saved = agent.memory.source_state(ALICE, CONTEXT)
         assert saved is not None and set(saved.task_digests) == {"first", "second"}
-        assert agent.memory.list_sources(ALICE) == agent.memory.list_summaries(ALICE) == []
+        assert agent.memory.list_sources(ALICE) == agent.memory.knowledge_batches(ALICE) == []
         assert await agent.sweep_memory() == []
     finally:
         await agent.shutdown()

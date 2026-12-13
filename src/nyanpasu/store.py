@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from nyanpasu_memory.store import MemoryAccess
+
 from nyanpasu.models import (
     AgentContext,
     AgentTask,
@@ -262,6 +264,8 @@ class StateStore:
             original = AgentTask.model_validate(json.loads(parent["task_json"]))
             original_request = request
             request = prepared or request
+            inputs = dict(request.inputs)
+            query = inputs.pop("memory_query", None) if prepared else None
             workspace = original.workspace
             if request.revision is not None:
                 if workspace is None:
@@ -278,14 +282,15 @@ class StateStore:
                 kind=request.kind,
                 execution_override=request.execution,
                 execution=execution,
-                memory=original.memory if request.memory_enabled else type(original.memory)(),
+                memory=MemoryAccess(original.memory.read_domains if request.memory_enabled else ()),
                 developer_instructions=request.developer_instructions,
                 workspace=workspace,
                 workspace_mode=request.workspace_mode,
                 spawned_by_task_id=parent_id,
                 metadata={
                     "purpose": request.purpose,
-                    "inputs": request.inputs,
+                    "inputs": inputs,
+                    **({"memory_query": query} if query is not None else {}),
                     "request": {"title": request.purpose},
                     "source_plugin_id": original.metadata.get("plugin_id", original.metadata.get("source_plugin_id")),
                 },

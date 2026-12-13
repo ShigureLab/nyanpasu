@@ -23,7 +23,9 @@ async def test_plugin_policy_routes_extraction_and_summary_without_starting_plug
     class Plugin:
         id: str = "test"
         config_model: type[BaseModel] | None = None
-        memory_policies = {"review": MemoryPolicy("SPECIAL EXTRACTION POLICY", "SPECIAL SUMMARY POLICY")}
+        memory_policies = {
+            "review": MemoryPolicy("SPECIAL EXTRACTION POLICY", "SPECIAL SUMMARY POLICY", audiences=("review",))
+        }
 
         async def setup(self, runtime, config):
             pytest.fail("Policy registration must not start the plugin")
@@ -32,7 +34,7 @@ async def test_plugin_policy_routes_extraction_and_summary_without_starting_plug
             pass
 
     model = MemoryModel()
-    agent = batched_agent(tmp_path, model, count=2)
+    agent = batched_agent(tmp_path, model, count=2, language="zh-CN")
     config = agent.config.model_copy(update={"plugins": agent.config.plugins.model_copy(update={"enabled": ("test",)})})
     manager = PluginManager(
         config, WebPluginRuntime(config=config, app=None, agent=agent), PluginRegistry({"test": Plugin()})
@@ -50,6 +52,8 @@ async def test_plugin_policy_routes_extraction_and_summary_without_starting_plug
         # Verify actual backend inputs at both stages, rather than a helper's rendered text.
         assert "SPECIAL EXTRACTION POLICY" in model.prompts[0]
         assert "SPECIAL SUMMARY POLICY" in model.prompts[1]
+        assert all("zh-CN" in prompt for prompt in model.prompts[:2])
+        assert 'Allowed audiences: ["project", "review"]' in model.prompts[1]
         assert agent.memory_plugin._memory_policy(agent.store.task_request("second")) == DEFAULT_MEMORY_POLICY
     finally:
         await agent.shutdown()
@@ -93,9 +97,7 @@ async def test_fresh_rebuild_replays_original_tasks_and_publishes_only_complete_
             body="POLLUTED OLD WORKFLOW",
             completed_task_digests={"first": "old-first", "second": "old-second"},
         )
-        previous_summary = publish_summary(
-            agent.memory, ALICE, f"Old status [details](memory:{old.id})", context_key=CONTEXT
-        )
+        previous_summary = publish_summary(agent.memory, ALICE, "Old status details", context_key=CONTEXT)
         if failure == "missing-history":
             agent.backends.source("codex").turns = []
         if failure in {"extraction", "summary"}:
@@ -104,12 +106,10 @@ async def test_fresh_rebuild_replays_original_tasks_and_publishes_only_complete_
 
         async def checked_run(**kwargs):
             assert agent.memory.source_state(ALICE, CONTEXT) == old
-            assert agent.memory.snapshot_context(ALICE, CONTEXT, 1).summary == previous_summary
+            assert agent.memory.snapshot_context(ALICE, CONTEXT, 1).knowledge == previous_summary
             result = await run_turn(**kwargs)
             if failure == "conflict" and len(model.events) == 2:
-                publish_summary(
-                    agent.memory, ALICE, f"Concurrent change [details](memory:{old.id})", context_key=CONTEXT
-                )
+                publish_summary(agent.memory, ALICE, "Concurrent change details", context_key=CONTEXT)
             return result
 
         monkeypatch.setattr(model, "run_turn", checked_run)
@@ -117,11 +117,13 @@ async def test_fresh_rebuild_replays_original_tasks_and_publishes_only_complete_
         outcome = await agent.wait_for_memory(job.task_id)
         assert outcome.status is (TaskStatus.FAILED if failure else TaskStatus.COMPLETED)
         current = agent.memory.source_state(ALICE, CONTEXT)
-        summary = agent.memory.snapshot_context(ALICE, CONTEXT, 1).summary
+        summary = agent.memory.snapshot_context(ALICE, CONTEXT, 1).knowledge
         if failure:
             assert current == old
             assert (
-                summary == previous_summary if failure != "conflict" else summary.body.startswith("Concurrent change")
+                summary == previous_summary
+                if failure != "conflict"
+                else summary.points[0].body.startswith("Concurrent change")
             )
         else:
             material = model.events[0][1]
@@ -144,12 +146,12 @@ async def test_empty_fresh_account_withdraws_polluted_memory_and_summary(tmp_pat
     agent = batched_agent(tmp_path, model, count=1)
     try:
         await agent.run_now(continuing_task("first"))
-        old = publish_source(agent.memory, ALICE, "first", context_key=CONTEXT, body="APPROVED dashboard rev 18")
-        publish_summary(agent.memory, ALICE, f"Status [details](memory:{old.id})", context_key=CONTEXT)
+        publish_source(agent.memory, ALICE, "first", context_key=CONTEXT, body="APPROVED dashboard rev 18")
+        publish_summary(agent.memory, ALICE, "Status details", context_key=CONTEXT)
         job = await agent.rebuild_memory("first", fresh=True)
         assert (await agent.wait_for_memory(job.task_id)).status is TaskStatus.COMPLETED
         assert agent.memory.source_state(ALICE, CONTEXT).body == ""
-        assert agent.memory.snapshot_context(ALICE, CONTEXT, 1).summary.body == ""
+        assert not agent.memory.snapshot_context(ALICE, CONTEXT, 1).knowledge.points
         assert model.events[0][1]["previous_account"] is None
         assert [kind for kind, _ in model.events] == ["extraction"]
     finally:
@@ -186,14 +188,14 @@ async def test_plugin_feedback_is_collected_at_latest_contribution_and_failure_p
                 continuing_task(name).model_copy(update={"kind": "review", "metadata": {"plugin_id": "test"}})
             )
         old = publish_source(agent.memory, ALICE, "second", context_key=CONTEXT, body="OLD STATUS")
-        old_summary = publish_summary(agent.memory, ALICE, f"Old [status](memory:{old.id})", context_key=CONTEXT)
+        old_summary = publish_summary(agent.memory, ALICE, "Old status", context_key=CONTEXT)
         job = await agent.rebuild_memory("second", fresh=True)
         result = await agent.wait_for_memory(job.task_id)
         assert result.status is (TaskStatus.FAILED if fails else TaskStatus.COMPLETED)
         assert all(name == "second" and cutoff == agent.store.task_run("second").updated_at for name, cutoff in calls)
         if fails:
             assert agent.memory.source_state(ALICE, CONTEXT) == old
-            assert agent.memory.snapshot_context(ALICE, CONTEXT, 1).summary == old_summary
+            assert agent.memory.snapshot_context(ALICE, CONTEXT, 1).knowledge == old_summary
         else:
             assert len(calls) == 2  # Input freezing and execution use the same external evidence.
             material = model.events[0][1]

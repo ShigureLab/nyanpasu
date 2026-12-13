@@ -121,7 +121,7 @@ class AgentService:
         return await self.memory_plugin.wait_for_memory(task_id)
 
     async def startup(self) -> None:
-        await self.memory_plugin.migrate()
+        await to_thread.run_sync(self.memory.validate_format)
         # A failed or interrupted cleanup remains closing and must be retried.
         closing = await to_thread.run_sync(self.store.closing_contexts)
         keys = {scope.context_key for scope in closing}

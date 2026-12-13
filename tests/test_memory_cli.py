@@ -11,7 +11,6 @@ from nyanpasu import __main__ as cli
 from nyanpasu.models import TaskRunResult, TaskStatus
 from tests.session_source import MemorySessionSource
 from tests.test_hybrid_memory import PUBLIC, config_for, make_agent, task
-from tests.test_memory import legacy_sources
 from tests.test_memory_pipeline import MemoryModel, publish_source, publish_summary
 
 
@@ -58,7 +57,7 @@ def test_rebuild_command_retries_summary_and_reports_publication_result(tmp_path
     assert agent.store.task_status(failed.task_id) == "failed"
     assert agent.memory.source_state(PUBLIC, source.context_key, source.context_generation) == checkpoint
     assert [kind for kind, _ in model.events] == ["summary"]
-    summary = agent.memory.list_summaries(PUBLIC)
+    summary = agent.memory.knowledge_batches(PUBLIC)
     if fails:
         assert summary == []
     else:
@@ -67,7 +66,7 @@ def test_rebuild_command_retries_summary_and_reports_publication_result(tmp_path
 
 
 @pytest.mark.parametrize("fails", [False, True])
-def test_rebuild_all_binds_legacy_contexts_and_reuses_sources_without_native_history(tmp_path, monkeypatch, fails):
+def test_rebuild_all_reuses_sources_without_native_history(tmp_path, monkeypatch, fails):
     config = config_for(tmp_path, consolidate=True)
     model = MemoryModel()
     if fails:
@@ -75,7 +74,7 @@ def test_rebuild_all_binds_legacy_contexts_and_reuses_sources_without_native_his
     native = MemorySessionSource()
     agent = make_agent(config, cheap=model, source=native)
     originals = []
-    for name, context in (("first", "pr-257"), ("followup", "pr-257"), ("other", "pr-258")):
+    for name, context in (("first", "pr-257"), ("other", "pr-258")):
         source = agent._admit(task(name).model_copy(update={"context_key": context}))
         agent.store.record_task(source)
         agent.store.mark_task_running(name, None)
@@ -88,8 +87,9 @@ def test_rebuild_all_binds_legacy_contexts_and_reuses_sources_without_native_his
                 final_message="verified outcome",
             )
         )
-        originals.append(publish_source(agent.memory, PUBLIC, name, body=f"Retained evidence for {name}"))
-    manifest_path, old_navigation = legacy_sources(agent.memory)
+        originals.append(
+            publish_source(agent.memory, PUBLIC, name, context_key=context, body=f"Retained evidence for {name}")
+        )
     shutdown = AsyncMock(wraps=agent.shutdown)
     monkeypatch.setattr(agent, "shutdown", shutdown)
     monkeypatch.setattr(cli, "load_config", lambda: config)
@@ -115,27 +115,18 @@ def test_rebuild_all_binds_legacy_contexts_and_reuses_sources_without_native_his
     assert [item["id"] for item in inputs["pr-258"]["source_accounts"]] == [separate.id]
     assert inputs["pr-257"]["source_accounts"][0]["body"] == merged.body
     assert inputs["pr-258"]["source_accounts"][0]["body"] == separate.body
-    assert originals[0].body in merged.body and originals[1].body in merged.body
-    assert originals[2].body not in merged.body
-    assert merged.sources == tuple(sorted({*originals[0].sources, *originals[1].sources}))
-    assert separate.body == originals[2].body and separate.sources == originals[2].sources
-    assert agent.memory.read(PUBLIC, originals[0].id) == agent.memory.read(PUBLIC, originals[1].id) == merged
     assert native.calls == []
     for original in originals:
         source = agent.memory.read(PUBLIC, original.id)
-        assert original.body in source.body and set(original.sources).issubset(source.sources)
-        assert source.context_key == ("pr-258" if original.task_id == "other" else "pr-257")
-        assert source.context_generation == 1
-        assert source.source_order > 0
+        assert source.body == original.body
+        assert source.sources == original.sources
     background = [item for item in agent.store.recent_tasks() if item.kind == "memory_consolidation"]
     assert len(background) == 2
     assert {result["task_id"] for result in results} == {item.task_id for item in background}
     assert sum(item.status is TaskStatus.FAILED for item in background) == int(fails)
-    summaries = agent.memory.list_summaries(PUBLIC)
+    summaries = agent.memory.knowledge_batches(PUBLIC)
     assert len(summaries) == (1 if fails else 2)
     assert not any(summary.stale for summary in summaries)
-    assert "navigation" not in json.loads(manifest_path.read_text())
-    assert not old_navigation.exists()
     shutdown.assert_awaited_once()
 
 
@@ -176,7 +167,7 @@ def test_rebuild_all_uses_complete_publications_even_when_empty_or_a_newer_draft
     )
     original = publish_source(agent.memory, PUBLIC, root.task_id, body="Published verified evidence")
     if source_state == "withdrawn":
-        publish_summary(agent.memory, PUBLIC, f"Historical conclusion [evidence](memory:{original.id})")
+        publish_summary(agent.memory, PUBLIC, "Historical conclusion evidence")
     latest = publish_source(
         agent.memory,
         PUBLIC,
@@ -199,11 +190,11 @@ def test_rebuild_all_uses_complete_publications_even_when_empty_or_a_newer_draft
     assert results[0]["status"] == "completed"
     assert native.calls == []
     assert agent.memory.source_state(PUBLIC, root.context_key, root.context_generation) == latest
-    summary = agent.memory.snapshot_context(PUBLIC, root.context_key, root.context_generation).summary
+    summary = agent.memory.snapshot_context(PUBLIC, root.context_key, root.context_generation).knowledge
     assert summary is not None and not summary.stale
     if source_state == "withdrawn":
         assert model.events == []
-        assert summary.body == "" and summary.sources == () and summary.source_revisions == {}
+        assert not summary.points and summary.sources == () and summary.source_revisions == {}
     else:
         assert [kind for kind, _ in model.events] == ["summary"]
         accounts = model.events[0][1]["source_accounts"]
@@ -245,8 +236,8 @@ def test_fresh_command_uses_plugin_policy_and_original_history(tmp_path, monkeyp
         await agent.shutdown()
 
     anyio.run(record_sources)
-    old = publish_source(agent.memory, ALICE, "second", context_key=CONTEXT, body="OLD STATUS GARBAGE")
-    publish_summary(agent.memory, ALICE, f"Old [status](memory:{old.id})", context_key=CONTEXT)
+    publish_source(agent.memory, ALICE, "second", context_key=CONTEXT, body="OLD STATUS GARBAGE")
+    publish_summary(agent.memory, ALICE, "Old status", context_key=CONTEXT)
     monkeypatch.setattr(cli, "load_config", lambda: config)
     monkeypatch.setattr(cli, "AgentService", lambda _: agent)
     args = ["memory-rebuild", "--all" if all_contexts else "second", "--fresh"]
@@ -257,4 +248,4 @@ def test_fresh_command_uses_plugin_policy_and_original_history(tmp_path, monkeyp
     assert model.events[0][1]["previous_account"] is None
     assert "OLD STATUS GARBAGE" not in json.dumps(model.events)
     assert {item["source_task_id"] for item in model.events[0][1]["evidence"]} == {"first", "second"}
-    assert agent.memory.snapshot_context(ALICE, CONTEXT, 1).summary.stale is False
+    assert agent.memory.snapshot_context(ALICE, CONTEXT, 1).knowledge.stale is False

@@ -18,12 +18,10 @@ from nyanpasu_memory.consolidation import (
 )
 from nyanpasu_memory.context import MEMORY_CONTEXT_MAX_BYTES, build_memory_context
 from nyanpasu_memory.store import (
-    SUMMARY_MAX_BYTES,
     MemoryAccess,
     MemoryDenied,
     MemoryNotFound,
     MemoryService,
-    summary_block,
 )
 
 from nyanpasu.models import TaskRunResult, TaskStatus
@@ -31,7 +29,7 @@ from nyanpasu.task_control import call_control
 from tests.session_source import MemorySessionSource, tool, turn
 from tests.test_agent import FakeCodex
 from tests.test_hybrid_memory import ALICE, BOB, PUBLIC, config_for, make_agent, task
-from tests.test_memory import legacy_sources
+from tests.test_memory import point
 
 ROOT_EXTRACTION_ID = f"memory:{hashlib.sha256(b'root').hexdigest()}"
 SOURCE_EXTRACTION_ID = f"memory:{hashlib.sha256(b'source').hexdigest()}"
@@ -79,13 +77,7 @@ class MemoryModel(FakeCodex):
                 "topics": ["testing"],
             }
         else:
-            references = sorted(
-                set(material["draft"]["source_ids"]) | {item["id"] for item in material["source_accounts"]}
-            )
-            output = {
-                "body": "\n".join(f"- [Prior task](memory:{identity})" for identity in references),
-                "source_ids": references,
-            }
+            output = {"items": [point("Verified task history").model_dump()]}
         return result.model_copy(update={"final_message": json.dumps(output)})
 
 
@@ -112,7 +104,7 @@ async def test_memory_sessions_are_archived_before_the_next_chunk_or_summary_att
 
     model = ArchiveBeforeNextCall()
     if oversized_summary:
-        model.responses[2] = json.dumps({"body": "x" * (2 * SUMMARY_MAX_BYTES), "source_ids": []})
+        model.responses[2] = json.dumps({"items": [{**point().model_dump(), "body": "x" * 401}]})
     evidence = [] if oversized_summary else [tool("large", "proof" * EVIDENCE_BUDGET)]
     source = MemorySessionSource([turn("turn-1", *evidence)])
     agent = make_agent(config, cheap=model, source=source)
@@ -131,7 +123,7 @@ async def test_memory_sessions_are_archived_before_the_next_chunk_or_summary_att
         assert len(model.archived) == len(sessions)
         if oversized_summary:
             assert [kind for kind, _ in model.events] == ["extraction", "summary", "summary"]
-        assert agent.memory.list_summaries(ALICE)
+        assert agent.memory.knowledge_batches(ALICE)
     finally:
         await agent.shutdown()
 
@@ -150,7 +142,7 @@ async def test_archive_failure_does_not_lose_published_memory_or_summary(tmp_pat
         await agent.sweep_memory()
         result = await agent.wait_for_memory(SOURCE_EXTRACTION_ID)
         assert result.status is TaskStatus.COMPLETED
-        assert agent.memory.list_sources(ALICE) and agent.memory.list_summaries(ALICE)
+        assert agent.memory.list_sources(ALICE) and agent.memory.knowledge_batches(ALICE)
     finally:
         await agent.shutdown()
 
@@ -209,16 +201,7 @@ def publish_source(
 
 def publish_summary(service, access, body, *, context_key="source", context_generation=1):
     snapshot = service.snapshot_context(access, context_key, context_generation)
-    return service.publish_summary(
-        access,
-        context_key,
-        context_generation,
-        body=body,
-        source_ids=[source.id for source in snapshot.sources],
-        source_revisions=snapshot.source_revisions,
-        input_digest=snapshot.input_digest,
-        expected_revision=snapshot.summary.revision if snapshot.summary else None,
-    )
+    return service.publish_knowledge(access, snapshot, [point(body)])
 
 
 @pytest.mark.anyio
@@ -269,7 +252,7 @@ async def test_completed_root_runs_read_only_background_pipeline(tmp_path, monke
             assert checkpoint is not None and checkpoint.complete
             recalled = agent.memory.read(access, checkpoint.id)
             assert "Build exited successfully" in recalled.body
-            assert agent.memory.list_summaries(access)[-1].sources == (recalled.id,)
+            assert agent.memory.knowledge_batches(access)[-1].sources == (recalled.id,)
             assert {entry.task_id for entry in agent.store.recent_tasks()} == {
                 "root",
                 ROOT_EXTRACTION_ID,
@@ -520,20 +503,20 @@ async def test_summary_failure_retries_only_summary_and_preserves_prior_summary(
         cheap=model,
         source=MemorySessionSource([turn("turn-1", tool("proof", "verified result"))]),
     )
-    old = publish_source(agent.memory, PUBLIC, "older", context_key="source")
-    prior = publish_summary(agent.memory, PUBLIC, f"[Older task](memory:{old.id})")
+    publish_source(agent.memory, PUBLIC, "older", context_key="source")
+    prior = publish_summary(agent.memory, PUBLIC, "Older task")
     try:
         await agent.run_now(task("source"))
         await agent.sweep_memory()
         failed = await agent.wait_for_memory(SOURCE_EXTRACTION_ID)
         assert failed.kind == "memory_consolidation" and failed.status is TaskStatus.FAILED
-        unchanged = agent.memory.list_summaries(PUBLIC)[0]
+        unchanged = agent.memory.knowledge_batches(PUBLIC)[0]
         assert unchanged.revision == prior.revision and unchanged.stale
         retry = await agent.rebuild_memory("source")
         assert retry.kind == "memory_consolidation"
         assert (await agent.wait_for_memory(retry.task_id)).status is TaskStatus.COMPLETED
         assert [kind for kind, _ in model.events].count("extraction") == 1
-        assert agent.memory.list_summaries(PUBLIC)[0].stale is False
+        assert agent.memory.knowledge_batches(PUBLIC)[0].stale is False
         assert agent.store.task_status(failed.task_id) == "failed"
         # An unchanged rebuild reuses the publication receipt and makes no model call.
         calls = len(model.events)
@@ -619,8 +602,8 @@ async def test_model_memory_capabilities_are_read_only_and_domain_scoped(tmp_pat
                     assert all(len(item["body"]) <= 800 for item in found)
                     assert "ALICE SUMMARY" in control.prompt and "PUBLIC SUMMARY" in control.prompt
                     assert {entry.id for entry in control.memory_context.selected} == {
-                        public_summary.id,
-                        private_summary.id,
+                        next(public_summary.entries()).id,
+                        next(private_summary.entries()).id,
                     }
                     assert (await call("memory.read", {"source_id": private.id}))["body"] == private.body
                     with pytest.raises(ValueError, match="not found"):
@@ -641,9 +624,14 @@ async def test_model_memory_capabilities_are_read_only_and_domain_scoped(tmp_pat
                     await call("memory.search", {"query": "", "domain": "private:bob"})
                 with pytest.raises(ValueError):
                     await call("memory.read", {"note_id": private.id})
-        rendered = build_memory_context(actors[1], agent.memory.list_summaries(ALICE))
+        rendered = build_memory_context(
+            actors[1], agent.memory.knowledge_batches(ALICE), agent.config.memory.profile("default")
+        )
         assert len(rendered.prompt.encode("utf-8")) == rendered.bytes <= MEMORY_CONTEXT_MAX_BYTES
-        assert {entry.id for entry in rendered.selected} == {public_summary.id, private_summary.id}
+        assert {entry.id for entry in rendered.selected} == {
+            next(public_summary.entries()).id,
+            next(private_summary.entries()).id,
+        }
         assert len(MemoryService(agent.config.memory_dir).list_sources(ALICE)) == 2
     finally:
         await agent.shutdown()
@@ -868,21 +856,9 @@ async def test_migrated_account_is_compacted_in_bounded_chunks_before_new_eviden
     model = MemoryModel()
     native = MemorySessionSource([turn("turn-1", tool("proof", "verified result"))])
     agent = make_agent(config, cheap=model, source=native)
-    prior = [
-        publish_source(
-            agent.memory,
-            ALICE,
-            f"history-{index}",
-            body=f"Lesson {index}\n" + "history " * 1600,
-            topics=[f"topic-{index}-{number}".ljust(128, "x") for number in range(32)],
-        )
-        for index in range(7)
-    ]
-    legacy_sources(
-        agent.memory, ALICE, contexts={item.task_id: ("source", 1, index) for index, item in enumerate(prior)}
-    )
-    agent.memory.bind_source_contexts(ALICE, {})
-    merged = agent.memory.read(ALICE, prior[0].id)
+    large = MemoryService(agent.config.memory_dir, source_body_max_chars=120_000)
+    merged = publish_source(large, ALICE, "history", context_key="source", body="Lesson 0\n" + "history " * 11_000)
+    merged = large.read(ALICE, merged.id)
     hidden = publish_source(agent.memory, PUBLIC, "outside-domain", body="PUBLIC HISTORY OUTSIDE MAINTENANCE DOMAIN")
     unrelated = publish_source(agent.memory, ALICE, "another-context", body="PRIVATE UNRELATED CONTEXT")
     next_generation = publish_source(agent.memory, ALICE, "new-generation", context_key="source", context_generation=2)
@@ -929,61 +905,11 @@ async def test_migrated_account_is_compacted_in_bounded_chunks_before_new_eviden
         assert all(
             sum(len(json.dumps(item, ensure_ascii=False)) for item in batch) <= EVIDENCE_BUDGET for batch in batches
         )
-        assert snapshot.summary is not None
-        assert set(snapshot.summary.sources) == set(seen)
-        assert all(original.body in merged.body for original in prior)
+        assert snapshot.knowledge is not None
+        assert set(snapshot.knowledge.sources) == set(seen)
         assert snapshot.sources[0].id == merged.id
         assert len(snapshot.sources[0].body) <= agent.config.memory.source_body_max_chars
         assert set(merged.sources) <= set(snapshot.sources[0].sources)
-    finally:
-        await agent.shutdown()
-
-
-@pytest.mark.anyio
-async def test_startup_migrates_large_accounts_and_refreshes_summaries_without_native_history(tmp_path):
-    model = MemoryModel()
-    native = MemorySessionSource()
-    agent = make_agent(config_for(tmp_path, consolidate=True), cheap=model, source=native)
-    originals = []
-    for index in range(7):
-        name = f"historical-{index}"
-        request = agent._admit(task(name, memory=ALICE).model_copy(update={"context_key": "conversation"}))
-        agent.store.record_task(request)
-        agent.store.mark_task_running(name, None)
-        agent.store.mark_task_done(
-            TaskRunResult(task_id=name, status=TaskStatus.COMPLETED, thread_id=None, turn_id=None, final_message="done")
-        )
-        originals.append(
-            publish_source(
-                agent.memory,
-                ALICE,
-                name,
-                body=f"Historical lesson {index}\n" + "evidence " * 1200,
-                topics=[f"topic-{index}-{number}".ljust(128, "x") for number in range(32)],
-            )
-        )
-    legacy_sources(agent.memory, ALICE)
-    try:
-        await agent.startup()
-        jobs = [item for item in agent.store.recent_tasks() if item.kind == "memory_consolidation"]
-        assert len(jobs) == 1
-        assert (await agent.wait_for_memory(jobs[0].task_id)).status is TaskStatus.COMPLETED
-        assert native.calls == []
-        assert {kind for kind, _ in model.events} == {"summary"}
-        batches = [material["source_accounts"] for _, material in model.events]
-        assert len(batches) > 1
-        assert all(
-            sum(len(json.dumps(item, ensure_ascii=False)) for item in batch) <= EVIDENCE_BUDGET for batch in batches
-        )
-        snapshot = agent.memory.snapshot_context(ALICE, "conversation", 1)
-        assert len(snapshot.sources) == 1
-        merged = snapshot.sources[0]
-        assert "".join(item["body"] for batch in batches for item in batch) == merged.body
-        assert all(original.body in merged.body for original in originals)
-        assert {item["id"] for batch in batches for item in batch} == {merged.id}
-        assert snapshot.summary is not None and not snapshot.summary.stale
-        assert snapshot.summary.sources == (merged.id,)
-        assert len(summary_block(snapshot.summary).encode()) <= SUMMARY_MAX_BYTES
     finally:
         await agent.shutdown()
 
@@ -997,7 +923,7 @@ async def test_summary_refreshes_from_the_updated_rolling_account(tmp_path):
         source=MemorySessionSource([turn("turn-1", tool("proof", "verified follow-up result"))]),
     )
     old = publish_source(agent.memory, PUBLIC, "older", context_key="source", source_order=10)
-    prior = publish_summary(agent.memory, PUBLIC, f"# Prior result\n[Verified history](memory:{old.id})")
+    prior = publish_summary(agent.memory, PUBLIC, "# Prior result\nVerified history")
     unrelated = publish_source(agent.memory, PUBLIC, "unrelated", body="DO NOT REPLAY ANOTHER CONTEXT")
     unrelated_summary = publish_summary(agent.memory, PUBLIC, "Unrelated summary", context_key="unrelated")
     try:
@@ -1008,18 +934,18 @@ async def test_summary_refreshes_from_the_updated_rolling_account(tmp_path):
         assert current is not None
         calls = [material for kind, material in model.events if kind == "summary"]
         assert len(calls) == 1
-        assert calls[0]["draft"] == {"body": "", "source_ids": []}
+        assert calls[0]["draft"] == {"items": []}
         assert [item["id"] for item in calls[0]["source_accounts"]] == [current.id]
         assert current.id == old.id
         assert old.body in calls[0]["source_accounts"][0]["body"]
         assert model.events[0][1]["previous_account"]["body"] == old.body
         assert "DO NOT REPLAY ANOTHER CONTEXT" not in json.dumps(model.events)
         snapshot = agent.memory.snapshot_context(PUBLIC, "source", 1)
-        assert snapshot.summary is not None and not snapshot.summary.stale
-        assert snapshot.summary.source_revisions == {current.id: current.content_revision}
-        assert snapshot.summary.id == prior.id and snapshot.summary.revision != prior.revision
-        assert snapshot.summary.sources == (current.id,)
-        assert agent.memory.snapshot_context(PUBLIC, unrelated.context_key, 1).summary == unrelated_summary
+        assert snapshot.knowledge is not None and not snapshot.knowledge.stale
+        assert snapshot.knowledge.source_revisions == {current.id: current.content_revision}
+        assert snapshot.knowledge.id == prior.id and snapshot.knowledge.revision != prior.revision
+        assert snapshot.knowledge.sources == (current.id,)
+        assert agent.memory.snapshot_context(PUBLIC, unrelated.context_key, 1).knowledge == unrelated_summary
     finally:
         await agent.shutdown()
 
@@ -1053,25 +979,25 @@ async def test_corrected_or_withdrawn_account_refreshes_only_its_context(tmp_pat
             expected_revision=current.revision,
         )
         expected = agent.memory.snapshot_context(PUBLIC, "source", 1)
-        assert expected.summary is not None and expected.summary.stale
+        assert expected.knowledge is not None and expected.knowledge.stale
         model.events.clear()
         retry = await agent.rebuild_memory("source")
         assert (await agent.wait_for_memory(retry.task_id)).status is TaskStatus.COMPLETED
         if change == "corrected":
             assert [kind for kind, _ in model.events] == ["summary"]
             material = model.events[0][1]
-            assert material["draft"] == {"body": "", "source_ids": []}
+            assert material["draft"] == {"items": []}
             assert [item["id"] for item in material["source_accounts"]] == [old.id]
             assert material["source_accounts"][0]["body"] == "Verified correction"
             assert "UNRELATED EVIDENCE MUST NOT BE REPLAYED" not in json.dumps(material)
         else:
             assert model.events == []
-        summary = agent.memory.snapshot_context(PUBLIC, "source", 1).summary
+        summary = agent.memory.snapshot_context(PUBLIC, "source", 1).knowledge
         assert summary is not None and not summary.stale
         assert summary.source_revisions == expected.source_revisions
         if change == "withdrawn":
-            assert summary.body == "" and summary.sources == ()
-        assert agent.memory.snapshot_context(PUBLIC, "unrelated", 1).summary == other
+            assert not summary.points and summary.sources == ()
+        assert agent.memory.snapshot_context(PUBLIC, "unrelated", 1).knowledge == other
     finally:
         await agent.shutdown()
 
@@ -1087,7 +1013,7 @@ async def test_noop_followup_can_preserve_prior_useful_summary_while_advancing_c
     old = publish_source(
         agent.memory, PUBLIC, "older", context_key="source", body="Recovery was verified at revision abc"
     )
-    prior = publish_summary(agent.memory, PUBLIC, f"# Recovery\nVerified at revision abc. [Evidence](memory:{old.id})")
+    prior = publish_summary(agent.memory, PUBLIC, "# Recovery\nVerified at revision abc. Evidence")
     # This fixture exercises carried-forward evidence and publication, not the
     # model's ability to decide whether a natural-language change is a no-op.
     model.responses[1] = json.dumps({"title": old.title, "body": old.body, "topics": list(old.topics)})
@@ -1103,11 +1029,11 @@ async def test_noop_followup_can_preserve_prior_useful_summary_while_advancing_c
         assert current.content_revision == old.content_revision
         assert "source" in current.task_digests and "task:source" in current.sources
         snapshot = agent.memory.snapshot_context(PUBLIC, "source", 1)
-        assert snapshot.summary is not None
-        assert snapshot.summary.body == prior.body and snapshot.summary.sources == prior.sources
-        assert snapshot.summary.source_revisions == {current.id: current.content_revision}
-        assert snapshot.summary == prior
-        assert not snapshot.summary.stale
+        assert snapshot.knowledge is not None
+        assert snapshot.knowledge.points == prior.points and snapshot.knowledge.sources == prior.sources
+        assert snapshot.knowledge.source_revisions == {current.id: current.content_revision}
+        assert snapshot.knowledge == prior
+        assert not snapshot.knowledge.stale
         calls = len(model.events)
         retry = await agent.rebuild_memory("source")
         assert (await agent.wait_for_memory(retry.task_id)).status is TaskStatus.COMPLETED
@@ -1125,11 +1051,12 @@ async def test_oversized_summary_gets_one_compression_attempt_and_preserves_atom
         cheap=model,
         source=MemorySessionSource([turn("turn-1", tool("proof", "verified follow-up"))]),
     )
-    old = publish_source(agent.memory, PUBLIC, "older", context_key="source")
-    prior = publish_summary(agent.memory, PUBLIC, f"# Prior verified result\n[Evidence](memory:{old.id})")
-    model.responses[2] = json.dumps({"body": "汉" * 400, "source_ids": [old.id]})
-    replacement = f"# Updated history\n[Verified evidence](memory:{old.id})"
-    model.responses[3] = json.dumps({"body": replacement if compresses else "🙂" * 300, "source_ids": [old.id]})
+    publish_source(agent.memory, PUBLIC, "older", context_key="source")
+    prior = publish_summary(agent.memory, PUBLIC, "# Prior verified result\nEvidence")
+    invalid = {"items": [{**point().model_dump(), "body": "汉" * 401}]}
+    model.responses[2] = json.dumps(invalid)
+    replacement = point("Updated history")
+    model.responses[3] = json.dumps({"items": [replacement.model_dump()]} if compresses else invalid)
     try:
         await agent.run_now(task("source"))
         await agent.sweep_memory()
@@ -1137,21 +1064,20 @@ async def test_oversized_summary_gets_one_compression_attempt_and_preserves_atom
         assert result.status is (TaskStatus.COMPLETED if compresses else TaskStatus.FAILED)
         assert [kind for kind, _ in model.events] == ["extraction", "summary", "summary"]
         original, retry = model.events[1][1], model.events[2][1]
-        assert original["size_feedback"] is None and retry["size_feedback"]
+        assert original["feedback"] is None and retry["feedback"]
         assert retry["draft"] == original["draft"]
         assert retry["source_accounts"] == original["source_accounts"]
         assert retry["context_key"] == original["context_key"] == "source"
         snapshot = agent.memory.snapshot_context(PUBLIC, "source", 1)
-        assert snapshot.summary is not None
+        assert snapshot.knowledge is not None
         source = agent.memory.source_state(PUBLIC, "source")
         assert source is not None and source.complete
         if compresses:
-            assert snapshot.summary.body == replacement
-            assert snapshot.summary.revision != prior.revision and not snapshot.summary.stale
-            assert len(summary_block(snapshot.summary).encode("utf-8")) <= SUMMARY_MAX_BYTES
+            assert snapshot.knowledge.points == (replacement,)
+            assert snapshot.knowledge.revision != prior.revision and not snapshot.knowledge.stale
         else:
-            assert snapshot.summary.revision == prior.revision and snapshot.summary.stale
-            assert snapshot.summary.body == prior.body
-            assert result.error is not None and "1024" in result.error
+            assert snapshot.knowledge.revision == prior.revision and snapshot.knowledge.stale
+            assert snapshot.knowledge.points == prior.points
+            assert result.error is not None and "400" in result.error
     finally:
         await agent.shutdown()

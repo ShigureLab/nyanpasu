@@ -11,7 +11,6 @@ from nyanpasu.models import TaskStatus
 from tests.session_source import MemorySessionSource, tool, turn
 from tests.test_agent import FakeCodex
 from tests.test_hybrid_memory import ALICE, config_for, make_agent, task
-from tests.test_memory import legacy_sources
 from tests.test_memory_pipeline import MemoryModel
 
 CONTEXT = "continuing-conversation"
@@ -63,14 +62,14 @@ async def test_successive_tasks_update_one_account_with_only_their_bound_evidenc
         await agent.sweep_memory()
         await complete_memory(agent, "first")
         initial = agent.memory.list_sources(ALICE)[0]
-        initial_summary = agent.memory.list_summaries(ALICE)[0]
+        initial_summary = agent.memory.knowledge_batches(ALICE)[0]
 
         await agent.run_now(continuing_task("second"))
         await agent.sweep_memory()
         await complete_memory(agent, "second")
 
         sources = agent.memory.list_sources(ALICE)
-        summaries = agent.memory.list_summaries(ALICE)
+        summaries = agent.memory.knowledge_batches(ALICE)
         assert len(sources) == len(summaries) == 1
         current, summary = sources[0], summaries[0]
         assert current.id == initial.id and current.revision != initial.revision
@@ -169,8 +168,8 @@ async def test_new_task_recovers_earlier_failed_extraction_in_order(tmp_path, fa
         assert [material["source_task_id"] for material in recovered] == ["earlier"] * (len(recovered) - 1) + ["later"]
         if committed_evidence is not None:
             assert all(material["evidence"] != committed_evidence for material in recovered)
-        assert len(agent.memory.list_summaries(ALICE)) == 1
-        assert agent.memory.list_summaries(ALICE)[0].sources == (current.id,)
+        assert len(agent.memory.knowledge_batches(ALICE)) == 1
+        assert agent.memory.knowledge_batches(ALICE)[0].sources == (current.id,)
     finally:
         await agent.shutdown()
 
@@ -196,7 +195,7 @@ async def test_retrying_absorbed_old_task_uses_receipts_without_reading_native_h
             await agent.sweep_memory()
             await complete_memory(agent, name)
         published = agent.memory.list_sources(ALICE)
-        summary = agent.memory.list_summaries(ALICE)
+        summary = agent.memory.knowledge_batches(ALICE)
         native_reads, model_calls = len(native.calls), len(model.events)
 
         retry = await agent.rebuild_memory("first")
@@ -205,7 +204,7 @@ async def test_retrying_absorbed_old_task_uses_receipts_without_reading_native_h
         assert len(native.calls) == native_reads
         assert len(model.events) == model_calls
         assert agent.memory.list_sources(ALICE) == published
-        assert agent.memory.list_summaries(ALICE) == summary
+        assert agent.memory.knowledge_batches(ALICE) == summary
         assert published[0].task_id == "second"
         assert "LATEST_VERIFIED_CORRECTION" in published[0].body
     finally:
@@ -213,8 +212,7 @@ async def test_retrying_absorbed_old_task_uses_receipts_without_reading_native_h
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("legacy_format", [False, True], ids=["rolling", "legacy"])
-async def test_changed_task_draft_revokes_old_receipt_and_rebuilds_new_evidence(tmp_path, legacy_format):
+async def test_changed_task_draft_revokes_old_receipt_and_rebuilds_new_evidence(tmp_path):
     native = MemorySessionSource([turn("turn-1", tool("old-proof", "PREVIOUSLY_PUBLISHED_LESSON"))])
     model = MemoryModel()
     agent = make_agent(
@@ -262,8 +260,6 @@ async def test_changed_task_draft_revokes_old_receipt_and_rebuilds_new_evidence(
             expected_revision=original.revision,
         )
         assert agent.memory.read(ALICE, published.id).body == published.body
-        if legacy_format:
-            legacy_sources(agent.memory, ALICE)
 
         event_count = len(model.events)
         model.fail_at.add(event_count + 1)
@@ -292,11 +288,11 @@ async def test_changed_task_draft_revokes_old_receipt_and_rebuilds_new_evidence(
         assert completed is not None and completed.complete
         assert completed.task_digests == {"source": digest}
         extraction = [material for kind, material in model.events[event_count:] if kind == "extraction"]
-        expected_previous = published.body if legacy_format else partial.body
+        expected_previous = partial.body
         assert extraction[0]["previous_account"]["body"] == expected_previous
         assert extraction[1]["previous_account"]["body"] == expected_previous
         assert extraction[0]["evidence"] == extraction[1]["evidence"]
-        assert not agent.memory.list_summaries(ALICE)[0].stale
+        assert not agent.memory.knowledge_batches(ALICE)[0].stale
     finally:
         await agent.shutdown()
 
@@ -335,7 +331,7 @@ async def test_overlapping_maintenance_for_one_context_retains_both_tasks(tmp_pa
         await agent.sweep_memory()
         await complete_memory(agent, "second")
 
-        sources, summaries = agent.memory.list_sources(ALICE), agent.memory.list_summaries(ALICE)
+        sources, summaries = agent.memory.list_sources(ALICE), agent.memory.knowledge_batches(ALICE)
         assert len(sources) == len(summaries) == 1
         assert sources[0].body.count("FIRST_VERIFIED_LESSON") == 1
         assert sources[0].body.count("SECOND_VERIFIED_LESSON") == 1
