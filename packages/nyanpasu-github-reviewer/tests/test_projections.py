@@ -134,6 +134,17 @@ def graph_task(tmp_path):
     return board_task({"graph": result}, summaries={"graph": "Edge changed"})
 
 
+def test_projected_board_rejects_ungrouped_interfaces_before_render(tmp_path, monkeypatch):
+    plugin = GitHubReviewerPlugin(config_for(tmp_path, tmp_path / "definitions"))
+    render = Mock(side_effect=AssertionError("unexpected render"))
+    monkeypatch.setattr(importlib.import_module("nyanpasu_github_reviewer.plugin"), "render_diagram", render)
+    task, request = graph_task(tmp_path)
+    request.data["review_focus"] = {"interfaces": ["old entry"]}
+    with pytest.raises(ValueError, match="review_focus.interfaces"):
+        plugin._projection_board(task, request)
+    render.assert_not_called()
+
+
 def test_agent_selects_only_relevant_components_on_each_apply(tmp_path, monkeypatch):
     plugin = GitHubReviewerPlugin(config_for(tmp_path, tmp_path / "definitions"))
     module = importlib.import_module("nyanpasu_github_reviewer.plugin")

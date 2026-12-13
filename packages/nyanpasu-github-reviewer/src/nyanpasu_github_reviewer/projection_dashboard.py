@@ -34,6 +34,14 @@ class ProjectionBoardInput(EmptyInput):
     )
 
 
+def interface_groups(focus: dict) -> dict | None:
+    """Only grouped interfaces can carry projection metadata."""
+    groups = focus.get("interfaces", {})
+    if not isinstance(groups, dict) or not all(isinstance(group, dict) for group in groups.values()):
+        return None
+    return groups
+
+
 def selected_diagrams(request: ProjectionBoardInput, results: dict) -> dict[str, Path]:
     candidates = {
         key: (result, candidate)

@@ -47,6 +47,7 @@ from nyanpasu_github_reviewer.projection_dashboard import (
     ProjectionBoardInput,
     apply_board,
     board_data,
+    interface_groups,
     publish_attachment,
     publish_image,
     selected_diagrams,
@@ -604,6 +605,8 @@ class GitHubReviewerPlugin:
         inventory = task.metadata["review_inventory"]
         if request.data.get("source") != review_source(inventory):
             raise ValueError("dashboard source must match the pinned review inventory")
+        if interface_groups(request.data.get("review_focus", {})) is None:
+            raise ValueError("Group review_focus.interfaces by kind and name as in review.schema.json")
         results = task.metadata["review_projections"]
         settings = config.repos[pr.repo].projections
         diagrams = selected_diagrams(request, results)
@@ -822,6 +825,7 @@ class GitHubReviewerPlugin:
         metadata.pop("review_scope", None)
         review_delta = None
         previous_projections = False
+        rebuild_interfaces = False
         if workspace is not None and (context is not None or any(t.kind != "pull_request_opened" for t in triggers)):
             try:
                 dashboard = read_review_dashboard(self.config, pr)
@@ -831,8 +835,11 @@ class GitHubReviewerPlugin:
             else:
                 if dashboard is not None:
                     focus = dashboard["data"].get("review_focus", {})
-                    previous_projections = bool(focus.get("architecture_projections")) or any(
-                        "projection" in row for group in focus.get("interfaces", {}).values() for row in group.values()
+                    interfaces = interface_groups(focus)
+                    rebuild_interfaces = interfaces is None
+                    previous_projections = bool(focus.get("architecture_projections")) or (
+                        interfaces is not None
+                        and any("projection" in row for group in interfaces.values() for row in group.values())
                     )
                     review_delta = build_review_delta(workspace.local_path, inventory, dashboard["data"])
         settings = self.config.repos[pr.repo].projections
@@ -849,6 +856,8 @@ class GitHubReviewerPlugin:
             previous_task_head=context.revision if context else None,
             review_delta=review_delta,
         )
+        if rebuild_interfaces:
+            prompt += "\nRebuild review_focus.interfaces using the current review-dashboard.md and review.schema.json."
         if "review_projections" in metadata:
             prompt += "\nUse review-dashboard for every dashboard apply this turn (review-dashboard.md)."
         return task.model_copy(

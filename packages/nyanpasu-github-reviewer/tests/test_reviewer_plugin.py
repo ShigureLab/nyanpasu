@@ -133,6 +133,24 @@ async def test_preparation_uses_current_pr_head_for_merged_events(tmp_path: Path
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("interfaces", [[], ["old entry"]])
+async def test_review_rebuilds_outdated_interfaces_without_losing_the_review_delta(tmp_path, monkeypatch, interfaces):
+    plugin = _plugin(tmp_path)
+    _stub_github(monkeypatch)
+    module = importlib.import_module("nyanpasu_github_reviewer.plugin")
+    data = {"review_focus": {"interfaces": interfaces}}
+    monkeypatch.setattr(module, "read_review_dashboard", lambda *args: {"data": data})
+    delta = Mock(return_value={"previous_source": {"head_sha": "head-a"}, "open_findings": []})
+    monkeypatch.setattr(module, "build_review_delta", delta)
+
+    prepared = await plugin.prepare_task(_task(plugin, "synchronize", "head-b"), (), None)
+
+    assert "git diff head-a..head-b" in prepared.prompt
+    assert "review-dashboard.md" in prepared.prompt and "review.schema.json" in prepared.prompt
+    assert delta.call_args.args[-1] == {"review_focus": {"interfaces": interfaces}}
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("same_review, other_trigger", [(True, False), (False, False), (True, True)])
 async def test_title_edit_is_short_only_for_an_already_reviewed_unmixed_range(
     tmp_path, monkeypatch, same_review, other_trigger
