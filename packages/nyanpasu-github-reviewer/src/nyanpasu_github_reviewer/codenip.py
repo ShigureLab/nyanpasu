@@ -102,7 +102,7 @@ def prepare_codenip(
             "kind": kind,
             "execution": ExecutionOverride(),
             "workspace_mode": "worktree",
-            "memory_enabled": False,
+            "memory_enabled": request.purpose == "codenip" and request.memory_enabled,
             "inputs": inputs,
             "developer_instructions": instructions,
         }

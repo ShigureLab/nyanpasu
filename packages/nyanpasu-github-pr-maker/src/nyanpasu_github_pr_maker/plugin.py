@@ -46,7 +46,7 @@ PLUGIN_ID = "github_pr_maker"
 class GitHubPrMakerPlugin:
     id = PLUGIN_ID
     config_model: type[BaseModel] | None = GitHubPrMakerConfig
-    memory_policies = {"github_pr_maker.create": PR_MAKER_MEMORY_POLICY}
+    memory_policies = dict.fromkeys(("github_pr_maker.create", "github_pr_maker.followup"), PR_MAKER_MEMORY_POLICY)
 
     def __init__(self) -> None:
         self.config: GitHubPrMakerConfig | None = None

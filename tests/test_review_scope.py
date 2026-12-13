@@ -9,6 +9,7 @@ from urllib.parse import unquote_to_bytes
 
 import pytest
 from fastapi import FastAPI
+from nyanpasu_memory.store import MemoryAccess
 
 from nyanpasu.agent import AgentService
 from nyanpasu.config import PluginsConfig, TaskPolicy
@@ -22,6 +23,7 @@ from nyanpasu_github_reviewer.plugin import GitHubReviewerPlugin
 from nyanpasu_github_reviewer.scope import (
     build_inventory,
     build_review_delta,
+    diff_query,
     review_source,
 )
 from tests.test_agent import FakeCodex, FakeWorktrees, _config, fake_backends
@@ -299,6 +301,7 @@ def test_non_utf8_inventory_paths_survive_persistence_without_collisions(tmp_pat
 async def test_review_inventory_bounds_children_without_placement_decisions(tmp_path):
     task, _, _, _ = scoped_task(tmp_path)
     config = _config(tmp_path)
+    config = config.model_copy(update={"memory": config.memory.model_copy(update={"enabled": True})})
     config.tasks.kinds["github_reviewer.codenip"] = TaskPolicy(
         execution={"model": "gpt-6.2-sol", "reasoning": "medium"}
     )
@@ -321,6 +324,8 @@ async def test_review_inventory_bounds_children_without_placement_decisions(tmp_
     pr_rule.write_text("---\nid: PR001\n---\n\n# Check PR description\n")
     inventory = build_inventory(config, task)
     task = task.model_copy(update={"metadata": {**task.metadata, "review_inventory": inventory}})
+
+    task = task.model_copy(update={"memory": MemoryAccess(("public",), "public")})
 
     class Backend(FakeCodex):
         async def run_turn(self, **kwargs):
@@ -376,6 +381,10 @@ async def test_review_inventory_bounds_children_without_placement_decisions(tmp_
             ),
         )
         assert coordinator.kind == "github_reviewer.codenip"
+        assert coordinator.memory == MemoryAccess(("public",))
+        assert coordinator.metadata["memory_query"].splitlines()[1:] == ["helper.py", "helper"]
+        assert "Behavior is preserved" not in coordinator.metadata["memory_query"]
+        assert "REF001" not in coordinator.metadata["memory_query"]
         assert "[RULE_ID]" in coordinator.developer_instructions
         assert coordinator.execution is not None and coordinator.execution.model == "gpt-6.2-sol"
         assert set(coordinator.metadata["inputs"]["codenip_rules"]) == {"PR001", "REF001", "REF006"}
@@ -439,6 +448,8 @@ async def test_review_inventory_bounds_children_without_placement_decisions(tmp_
             "xhigh",
         )
         assert audit.workspace is not None and audit.workspace.revision == inventory["head_sha"]
+        assert not audit.memory.read_domains
+        assert '"review_from_sha":"' + inventory["merge_base_sha"] + '"' in audit.prompt
         assert audit.metadata["inputs"]["rule_id"] == "REF001"
         assert audit.metadata["inputs"]["review_scope"]["files"] == ["helper.py"]
         assert "[REF001]" in audit.developer_instructions
@@ -586,3 +597,16 @@ async def test_restart_validates_scope_before_recovering_child_tree(tmp_path, sc
     finally:
         await plugin.shutdown()
         await second.shutdown()
+
+
+def test_memory_query_uses_only_assigned_changes_since_pinned_review(tmp_path):
+    task, git, base, _ = scoped_task(tmp_path)
+    repo = task.workspace.local_path
+    previous = git("rev-parse", "HEAD")
+    (repo / "helper.py").write_text("def helper(): return 1\nnew_call()\n")
+    (repo / "else.py").write_text("other_call()\n")
+    git("add", ".")
+    git("commit", "-m", "add calls")
+    inventory = {"head_sha": git("rev-parse", "HEAD")}
+    assert diff_query(repo, inventory, ["helper.py"], previous).splitlines() == ["helper.py", "new_call"]
+    assert "helper" in diff_query(repo, inventory, ["helper.py"], base).splitlines()

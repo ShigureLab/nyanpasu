@@ -5,7 +5,7 @@ import json
 import re
 import subprocess
 from typing import TYPE_CHECKING
-from urllib.parse import quote_from_bytes
+from urllib.parse import quote_from_bytes, unquote_to_bytes
 
 from nyanpasu.git_ops import WorktreeManager
 
@@ -133,3 +133,41 @@ def build_review_delta(repo: Path, inventory: dict, prior_review: dict) -> dict 
             if finding["status"] in {"unresolved", "partial"}
         ],
     }
+
+
+def diff_query(repo: Path, inventory: dict, paths: list[str], start: str) -> str:
+    """Collect scoped paths and changed identifiers without sending raw code to memory."""
+    head = inventory["head_sha"]
+    query = "\n".join(paths)
+    if not paths or not all(re.fullmatch("[0-9a-f]{40}", sha) for sha in (start, head)):
+        return query
+    files = (
+        [unquote_to_bytes(path) for path in paths[:128]] if inventory.get("path_encoding") == "percent" else paths[:128]
+    )
+    args = [
+        "git",
+        "--literal-pathspecs",
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        "-U0",
+        start,
+        head,
+        "--",
+        *files,
+    ]
+    # A minified file can produce a very large patch even when numstat is small.
+    with subprocess.Popen(args, cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as diff:
+        assert diff.stdout
+        chunk = diff.stdout.read(65536)
+        diff.stdout.close()
+        if diff.wait() and len(chunk) < 65536:
+            return query
+    names = {}
+    for line in chunk.decode(errors="replace").splitlines():
+        if line.startswith(("+", "-")) and not line.startswith(("+++", "---")):
+            for name in re.findall(r"\b[A-Za-z_]\w{2,79}\b(?=\s*\()|\b\w+_\w+\b|\b\w*[a-z][A-Z]\w*\b", line):
+                if len(name) <= 80:
+                    names[name] = None
+    return "\n".join([query, *list(names)[:128]])

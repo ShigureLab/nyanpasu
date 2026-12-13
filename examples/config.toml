@@ -133,6 +133,7 @@ model = "gpt-6.1-terra"
 turn_timeout_seconds = 900
 
 [memory]
+language = "zh-CN"
 enabled = true
 consolidate = true
 sweep_interval_seconds = 60
@@ -142,6 +143,27 @@ source_body_max_chars = 16000 # Hard limit for the extraction schema and stored 
 source_body_target_chars = 12000 # Prompt target. Defaults to 75% of the hard limit when omitted.
 # Memory is stored below NYANPASU_HOME/memory and shared across backend drivers.
 # Native Codex and Claude auto-memory is disabled only for Nyanpasu subprocesses.
+
+[memory.agents."github_reviewer.review"]
+focus = "contract regression tests 约束 回归 测试"
+max_tokens = 800
+
+[memory.agents."github_reviewer.codenip"]
+read = ["project", "self"]
+focus = "counterexample exception 反例 误判 适用条件"
+max_tokens = 300
+
+[memory.agents."github_reviewer.codenip-rule"]
+read = []
+max_tokens = 0
+
+[memory.agents."github_pr_maker.create"]
+focus = "implementation validation 实现 验证"
+max_tokens = 500
+
+[memory.agents."github_pr_maker.followup"]
+focus = "feedback validation 反馈 验证"
+max_tokens = 500
 
 [runtime]
 concurrency = 4
