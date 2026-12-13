@@ -108,6 +108,8 @@ class CodexAppServerBackend:
             }
             if thread_id:
                 thread_params["threadId"] = thread_id
+                # Returning the entire history can exceed the JSONL frame limit.
+                thread_params["excludeTurns"] = True
             if execution.reasoning:
                 thread_params["config"] = {"model_reasoning_effort": execution.reasoning}
             thread = (await self._request("thread/resume" if thread_id else "thread/start", thread_params))["thread"]
