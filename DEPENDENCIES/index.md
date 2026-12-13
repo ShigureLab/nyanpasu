@@ -33,7 +33,7 @@ Skills contain instructions; their command-line tools are separate installations
 | [github-conversation](github-conversation.md)                                | Required by the current reviewer workflow | `gh-llm`, authenticated `gh`              |
 | [gh-slate](gh-slate-skill.md)                                                | Required by the current reviewer workflow | `gh-slate`, authenticated `gh`            |
 | [ast-grep](ast-grep-skill.md)                                                | Optional                                  | `ast-grep` CLI                            |
-| [Codenip](codenip.md)                                                        | Optional, experimental                    | Repository access and a lightweight model |
+| [Codenip](codenip.md)                                                        | Optional                                  | Repository access and a lightweight model |
 | [Skill Installer, Skill Creator, and discovery helpers](skill-management.md) | Optional setup/authoring helpers          | Selected agent; installer-specific tools  |
 | [gh-stack skill](gh-stack.md)                                                | Optional for authoring stacks             | `gh stack`                                |
 | [Project-specific skills and MCP integrations](agent-integrations.md)        | Optional                                  | Depends on the project or integration     |

@@ -14,7 +14,7 @@ Attach findings to changed lines from `review-start` at the reviewed head. Start
 - P2 / Medium covers a concrete edge case, test gap or maintenance problem.
 - P3 / Low covers an optional improvement or clarification with a present use.
 
-Explain the trigger and its effect on the caller. A GitHub `suggestion` must replace the exact attached range, including every line of a multiline edit. Otherwise describe the change. Mark simplifications nonblocking with `kind: simplification` and P2/P3. For verified Codenip advice prefix the title everywhere with `[experimental · RULE_ID]` using its actual ID. Cite public evidence only.
+Explain the trigger and its effect on the caller. A GitHub `suggestion` must replace the exact attached range, including every line of a multiline edit. Otherwise describe the change. Mark simplifications nonblocking with `kind: simplification` and P2/P3. For verified Codenip advice prefix the title everywhere with the rule ID in brackets, e.g. `[REF001]`. Cite public evidence only.
 
 Use REQUEST_CHANGES only when enabled and an unresolved or partially resolved P1 warrants it. Attach each new blocker inline where possible. Explain a changed blocker in its existing thread. Use COMMENT for other concerns or a requested status, APPROVE only after completing the required coverage with no outstanding concerns. Optional checks, CI status and PR hygiene alone never justify blocking.
 

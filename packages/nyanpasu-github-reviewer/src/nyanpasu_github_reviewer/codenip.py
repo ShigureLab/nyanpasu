@@ -87,7 +87,7 @@ def prepare_codenip(
             "that fit a concrete change in behavior, tests or text. Send their `rule_ids` to `codenip-dispatch`, "
             "or [] if none fit. Leave investigation to the workers. Await any returned active_task_ids. "
             "Reconcile duplicate or conflicting results. Use `complete` to report verdict counts, gaps by rule "
-            "and supported edits with evidence and the actual `[experimental · RULE_ID]` tags."
+            "and supported edits with evidence and the actual `[RULE_ID]` tags."
         )
     else:
         prompt = request.prompt
@@ -128,7 +128,7 @@ def _rule_instructions(skill: Path, page: object) -> tuple[str, str]:
     return rule_id, (
         f"Check only {rule_id}, including its exceptions. Trace the diff through actual callers. "
         "Report only a problem this change introduces or worsens in real use. A rule match alone is insufficient. "
-        f"Give each edit a path, line, evidence and [experimental · {rule_id}] tag. "
+        f"Give each edit a path, line, evidence and [{rule_id}] tag. "
         "Use `complete` with the rule ID, checked scope and data.verdict of findings, clean, "
         "not_applicable (explain why) or incomplete (name the gap).\n\n" + rule
     )

@@ -376,6 +376,7 @@ async def test_review_inventory_bounds_children_without_placement_decisions(tmp_
             ),
         )
         assert coordinator.kind == "github_reviewer.codenip"
+        assert "[RULE_ID]" in coordinator.developer_instructions
         assert coordinator.execution is not None and coordinator.execution.model == "gpt-6.2-sol"
         assert set(coordinator.metadata["inputs"]["codenip_rules"]) == {"PR001", "REF001", "REF006"}
         scope = await agent.control.dispatch(
@@ -440,7 +441,7 @@ async def test_review_inventory_bounds_children_without_placement_decisions(tmp_
         assert audit.workspace is not None and audit.workspace.revision == inventory["head_sha"]
         assert audit.metadata["inputs"]["rule_id"] == "REF001"
         assert audit.metadata["inputs"]["review_scope"]["files"] == ["helper.py"]
-        assert "[experimental · REF001]" in audit.developer_instructions
+        assert "[REF001]" in audit.developer_instructions
         assert "Behavior is preserved." not in audit.prompt
         with pytest.raises(ValueError, match="workers cannot dispatch"):
             await agent.create_subtask(audit.task_id, codenip)

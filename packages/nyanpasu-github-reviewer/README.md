@@ -168,7 +168,7 @@ One root task and all descendants consume one concurrency slot, including while 
 
 ### Improvement suggestions
 
-[Codenip](../../DEPENDENCIES/codenip.md) is enabled by the installed `codenip_skill` path and explicit model routes. For a new or changed diff, Sol selects up to eight relevant rules from the installed catalog and calls `codenip-dispatch` to freeze and queue them. It can select none. One Luna child per selected rule decides applicability. Before publishing, the reviewer checks the proposed change against a real use and keeps the rule marker, such as `[experimental · TST002]`.
+[Codenip](../../DEPENDENCIES/codenip.md) is enabled by the installed `codenip_skill` path and explicit model routes. For a new or changed diff, Sol selects up to eight relevant rules from the installed catalog and calls `codenip-dispatch` to freeze and queue them. It can select none. One Luna child per selected rule decides applicability. Before publishing, the reviewer checks the proposed change against a real use and keeps the rule marker, such as `[TST002]`.
 
 The dashboard shows confirmed simplification proposals and their counts under **改进建议（非阻塞）**. Pending or incomplete work gets a brief status. Retain-only results stay in the data.
 
