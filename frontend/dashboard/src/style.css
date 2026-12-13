@@ -2010,14 +2010,38 @@ dd code {
   overflow: auto;
   border-right: 1px solid var(--line);
 }
+.memory-conclusion {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.8;
+  margin-block: 22px;
+}
+.memory-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.memory-tags code {
+  padding: 2px 6px;
+  background: var(--subtle-surface);
+  border-radius: 4px;
+  overflow-wrap: anywhere;
+}
 .memory-list-heading {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
   padding: 12px 16px;
   font-size: 11px;
   color: var(--muted);
   border-bottom: 1px solid var(--line);
 }
 .memory-row,
-.memory-summary-row {
+.memory-knowledge-row {
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -2032,12 +2056,12 @@ dd code {
   overflow-wrap: anywhere;
 }
 .memory-row.selected,
-.memory-summary-row.selected {
+.memory-knowledge-row.selected {
   box-shadow: inset 3px 0 var(--accent);
   background: var(--subtle-surface);
 }
 .memory-row strong,
-.memory-summary-row strong {
+.memory-knowledge-row strong {
   font-size: 13px;
   font-weight: 600;
   display: -webkit-box;
@@ -2047,8 +2071,8 @@ dd code {
 }
 .memory-row > span,
 .memory-row small,
-.memory-summary-row > span:not(.memory-row-heading),
-.memory-summary-row small {
+.memory-knowledge-row > span:not(.memory-row-heading),
+.memory-knowledge-row small {
   color: var(--muted);
   font-size: 11px;
 }
@@ -2234,29 +2258,6 @@ dd code {
 }
 .memory-injection-content > p {
   font-size: 12px;
-}
-.memory-budget {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 12px;
-  font-size: 11px;
-  color: var(--muted);
-}
-.memory-budget meter {
-  width: 160px;
-  height: 8px;
-  appearance: none;
-}
-.memory-budget meter::-webkit-meter-bar {
-  background: var(--subtle-surface);
-  border: 0;
-}
-.memory-budget meter::-webkit-meter-optimum-value {
-  background: var(--accent);
-}
-.memory-budget meter::-moz-meter-bar {
-  background: var(--accent);
 }
 .memory-injection {
   white-space: pre-wrap;

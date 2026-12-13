@@ -132,17 +132,17 @@ test.describe('memory', () => {
 
   test('global sections show one detail and filter audiences on the server', async ({ page }) => {
     const sections = page.getByRole('navigation', { name: 'Memory sections' });
-    const summaries = page.getByRole('region', { name: 'Context summaries' });
-    const details = page.getByRole('article', { name: 'Context summary details' });
+    const summaries = page.getByRole('region', { name: 'Knowledge entries' });
+    const details = page.getByRole('article', { name: 'Knowledge details' });
     const source = page.getByRole('article', { name: 'Source summary details' });
     await expect(summaries).toBeVisible();
-    await expect(sections.getByRole('button', { name: 'Summaries', exact: true })).toHaveAttribute(
+    await expect(sections.getByRole('button', { name: 'Knowledge', exact: true })).toHaveAttribute(
       'aria-pressed',
       'true',
     );
     await expect(page.getByRole('region', { name: 'Injected memory' })).toHaveCount(0);
     await expect(sections.getByRole('button', { name: 'Injections', exact: true })).toHaveCount(0);
-    await expect(page.locator('.memory-summary-row')).toHaveCount(3);
+    await expect(page.locator('.memory-knowledge-row')).toHaveCount(3);
     await expect(details).toHaveCount(1);
     await expect(page.getByLabel('Memory results')).toHaveCount(0);
     await expect(page.getByLabel('Memory topic')).toHaveCount(0);
@@ -156,11 +156,11 @@ test.describe('memory', () => {
     expect(filteredResponse.status()).toBe(200);
     const data = await filteredResponse.json();
     expect(data.items.map((item: { domain: string }) => item.domain)).toEqual(['private:other']);
-    expect(data.summaries.map((item: { domain: string }) => item.domain)).toEqual([
+    expect(data.knowledge.map((item: { domain: string }) => item.domain)).toEqual([
       'private:other',
     ]);
-    await expect(page.locator('.memory-summary-row')).toHaveCount(1);
-    await page.locator('.memory-summary-row').click();
+    await expect(page.locator('.memory-knowledge-row')).toHaveCount(1);
+    await page.locator('.memory-knowledge-row').click();
     await expect(details).toContainText('Other private context');
     await expect(details).not.toContainText('Private workspace context');
 
@@ -178,11 +178,11 @@ test.describe('memory', () => {
     await expect(page.locator('.memory-row')).toHaveCount(4);
     await expect(page.getByLabel('Memory results')).toContainText('Private workspace summary');
 
-    await sections.getByRole('button', { name: 'Summaries', exact: true }).click();
+    await sections.getByRole('button', { name: 'Knowledge', exact: true }).click();
     await expect(source).toHaveCount(0);
-    await expect(page.locator('.memory-summary-row')).toHaveCount(3);
-    await page.locator('.memory-summary-row').filter({ hasText: 'Public' }).click();
-    await details.getByRole('button', { name: 'Python source summary', exact: true }).click();
+    await expect(page.locator('.memory-knowledge-row')).toHaveCount(3);
+    await page.locator('.memory-knowledge-row').filter({ hasText: 'Public' }).click();
+    await details.getByRole('button', { name: 'Python testing summary', exact: true }).click();
     await expect(summaries).toHaveCount(0);
     await expect(source).toContainText('Use pytest and shared fixtures.');
     await expect(page.locator('.memory-row[aria-pressed="true"]')).toContainText(
@@ -204,6 +204,20 @@ test.describe('memory', () => {
     await expect(page).toHaveURL(/task=fixture-task/);
   });
 
+  test('filters knowledge by intended role, symbol and path', async ({ page }) => {
+    await page.getByLabel('Knowledge role').selectOption('project');
+    await expect(page.locator('.memory-knowledge-row')).toHaveCount(1);
+    for (const term of ['pytest', 'tests/example.py']) {
+      await page.getByLabel('Search memory').fill(term);
+      await page.getByRole('button', { name: 'Search', exact: true }).click();
+      await expect(page.getByRole('article', { name: 'Knowledge details' })).toContainText(
+        'tests/example.py',
+      );
+    }
+    await page.getByLabel('Knowledge role').selectOption('default');
+    await expect(page.getByText('No matching knowledge.')).toBeVisible();
+  });
+
   test('task injections disclose exact text while sources stay within task access', async ({
     page,
   }) => {
@@ -211,7 +225,7 @@ test.describe('memory', () => {
     await page.getByRole('button', { name: 'Inspect task memory', exact: false }).click();
     const sections = page.getByRole('navigation', { name: 'Memory sections' });
     const injected = page.getByRole('region', { name: 'Injected memory' });
-    const summaries = page.getByRole('region', { name: 'Context summaries' });
+    const summaries = page.getByRole('region', { name: 'Knowledge entries' });
     const source = page.getByRole('article', { name: 'Source summary details' });
     await expect(injected).toBeVisible();
     await expect(sections.getByRole('button', { name: 'Injections', exact: true })).toHaveAttribute(
@@ -228,22 +242,27 @@ test.describe('memory', () => {
     await expect(injected).not.toContainText('Other private context');
     await injected.getByText('Selection decisions', { exact: true }).click();
     await expect(injected).toContainText('Current context');
-    await injected.getByText('demo:transcript', { exact: true }).first().click();
-    await expect(injected.getByText('current_context', { exact: true }).first()).toBeVisible();
+    await injected.getByText('demo:transcript', { exact: true }).last().click();
+    await expect(
+      injected
+        .locator('details[open] > .memory-record')
+        .filter({ hasText: 'current_context' })
+        .first(),
+    ).toBeVisible();
 
-    await sections.getByRole('button', { name: 'Summaries', exact: true }).click();
+    await sections.getByRole('button', { name: 'Knowledge', exact: true }).click();
     await expect(injected).toHaveCount(0);
-    await expect(page.locator('.memory-summary-row')).toHaveCount(2);
+    await expect(page.locator('.memory-knowledge-row')).toHaveCount(2);
     await expect(
       page.getByLabel('Memory audience', { exact: true }).locator('option[value="private:other"]'),
     ).toHaveCount(0);
-    await page.locator('.memory-summary-row').filter({ hasText: 'private:fixture' }).click();
-    const details = page.getByRole('article', { name: 'Context summary details' });
+    await page.locator('.memory-knowledge-row').filter({ hasText: 'private:fixture' }).click();
+    const details = page.getByRole('article', { name: 'Knowledge details' });
     await expect(details).toContainText('demo:transcript');
     await expect(details).toContainText('generation 1');
     await expect(details).toContainText('Private workspace context');
     await expect(summaries).not.toContainText('Other private context');
-    await details.getByRole('button', { name: 'read the authorized source', exact: true }).click();
+    await details.getByRole('button', { name: 'Private workspace summary', exact: true }).click();
     await expect(source).toContainText("fixture task's private audience");
     await expect(page.getByLabel('Memory results')).not.toContainText('Other private summary');
     await expect(
@@ -254,7 +273,7 @@ test.describe('memory', () => {
 
     await page.getByRole('button', { name: 'All memory', exact: true }).click();
     await expect(page.getByRole('region', { name: 'Injected memory' })).toHaveCount(0);
-    await expect(page.locator('.memory-summary-row')).toHaveCount(3);
+    await expect(page.locator('.memory-knowledge-row')).toHaveCount(3);
     await expect(source).toHaveCount(0);
     await sections.getByRole('button', { name: 'Sources', exact: true }).click();
     await expect(page.locator('.memory-row')).toHaveCount(4);
@@ -336,10 +355,10 @@ test.describe('memory', () => {
       },
       { times: 1 },
     );
-    await page.locator('.memory-summary-row').filter({ hasText: 'Public' }).click();
+    await page.locator('.memory-knowledge-row').filter({ hasText: 'Public' }).click();
     await page
-      .getByRole('article', { name: 'Context summary details' })
-      .getByRole('button', { name: 'Python source summary', exact: true })
+      .getByRole('article', { name: 'Knowledge details' })
+      .getByRole('button', { name: 'Python testing summary', exact: true })
       .click();
     const source = page.getByRole('article', { name: 'Source summary details' });
     const heading = source.getByRole('heading', { name: 'Python testing summary', exact: true });
@@ -351,13 +370,13 @@ test.describe('memory', () => {
       source.getByText('Use pytest and shared fixtures.', { exact: true }),
     ).toBeInViewport({ ratio: 1 });
     await expect(page.locator('.topbar')).toBeInViewport({ ratio: 1 });
-    await sections.getByRole('button', { name: 'Summaries', exact: true }).click();
+    await sections.getByRole('button', { name: 'Knowledge', exact: true }).click();
 
     await page.getByLabel('Search memory').fill('Other private context');
     await page.getByRole('button', { name: 'Search', exact: true }).click();
-    await expect(page.locator('.memory-summary-row')).toHaveCount(1);
-    await page.locator('.memory-summary-row').click();
-    await expect(page.getByRole('article', { name: 'Context summary details' })).toContainText(
+    await expect(page.locator('.memory-knowledge-row')).toHaveCount(1);
+    await page.locator('.memory-knowledge-row').click();
+    await expect(page.getByRole('article', { name: 'Knowledge details' })).toContainText(
       'Other private context',
     );
 
@@ -366,9 +385,9 @@ test.describe('memory', () => {
     await expect(page.locator('.memory-row')).toHaveCount(4);
     await page.getByLabel('Memory topic').selectOption('python');
     await expect(page.locator('.memory-row')).toHaveCount(1);
-    await sections.getByRole('button', { name: 'Summaries', exact: true }).click();
+    await sections.getByRole('button', { name: 'Knowledge', exact: true }).click();
     await expect(page.getByLabel('Memory topic')).toHaveCount(0);
-    await expect(page.locator('.memory-summary-row')).toHaveCount(3);
+    await expect(page.locator('.memory-knowledge-row')).toHaveCount(3);
     await sections.getByRole('button', { name: 'Sources', exact: true }).click();
     await expect(page.getByLabel('Memory topic')).toHaveValue('');
     await expect(page.locator('.memory-row')).toHaveCount(4);

@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import Markdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import type { MemoryInjectionPage, MemoryPage, MemorySource, MemorySummary } from './api-types';
+import type { MemoryInjectionPage, MemoryPage, MemorySource, Knowledge } from './api-types';
 import { backendLabel, query, useResource, type Navigate } from './api';
 import { Time } from './Time';
 
-type MemorySection = 'summaries' | 'sources' | 'injections';
-const SUMMARY_HEADING = /^#{1,6}[ \t]+([^\n]+)(?:\n|$)/;
+type MemorySection = 'knowledge' | 'sources' | 'injections';
+const PAGE_SIZE = 50;
 
 export function MemoryView({
   taskId,
@@ -19,19 +19,27 @@ export function MemoryView({
   live: boolean;
   refresh: number;
 }) {
-  const [section, setSection] = useState<MemorySection>(taskId ? 'injections' : 'summaries');
+  const [section, setSection] = useState<MemorySection>(taskId ? 'injections' : 'knowledge');
   const [input, setInput] = useState('');
   const [search, setSearch] = useState('');
+  const [role, setRole] = useState('');
+  const [turnOffset, setTurnOffset] = useState(0);
+  const [offset, setOffset] = useState(0);
   const [topic, setTopic] = useState('');
   const [domain, setDomain] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
-  const [selectedSummary, setSelectedSummary] = useState<string | null>(null);
+  const [selectedKnowledge, setSelectedKnowledge] = useState<string | null>(null);
   const [reveal, setReveal] = useState(false);
   const reader = useRef<HTMLDivElement>(null);
   const page = useResource<MemoryPage>(
     query('/api/memory', {
       task_id: taskId,
       domain,
+      knowledge_q: section === 'knowledge' ? search : '',
+      audience: section === 'knowledge' ? role : '',
+      offset: section === 'sources' ? offset : 0,
+      knowledge_offset: section === 'knowledge' ? offset : 0,
+      limit: PAGE_SIZE,
       q: section === 'sources' ? search : '',
       topic: section === 'sources' ? topic : '',
     }),
@@ -39,7 +47,7 @@ export function MemoryView({
     refresh,
   );
   const injections = useResource<MemoryInjectionPage>(
-    taskId ? query('/api/memory/injections', { task_id: taskId }) : null,
+    taskId ? query('/api/memory/injections', { task_id: taskId, offset: turnOffset }) : null,
     live,
     refresh,
   );
@@ -48,12 +56,8 @@ export function MemoryView({
     live,
     refresh,
   );
-  const summaries = (page.data?.summaries ?? [])
-    .filter((item) =>
-      (item.context_key + '\n' + item.body).toLowerCase().includes(search.toLowerCase()),
-    )
-    .sort((a, b) => b.updated_at.localeCompare(a.updated_at) || a.id.localeCompare(b.id));
-  const summary = summaries.find((item) => item.id === selectedSummary) ?? summaries[0];
+  const entries = page.data?.knowledge ?? [];
+  const current = entries.find((item) => item.id === selectedKnowledge) ?? entries[0];
   const sourceTitles = new Map(page.data?.items.map((item) => [item.id, item.title]));
 
   useEffect(() => {
@@ -70,11 +74,13 @@ export function MemoryView({
       behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
     });
     setReveal(false);
-  }, [reveal, section, selected, summary?.id, source.data, page.data]);
+  }, [reveal, section, selected, current?.id, source.data, page.data]);
 
   function changeSection(value: MemorySection) {
     setReveal(false);
     setSection(value);
+    setRole('');
+    setOffset(0);
     setInput('');
     setSearch('');
     setTopic('');
@@ -96,7 +102,8 @@ export function MemoryView({
         <div>
           <h1>Memory</h1>
           <p className="subtle">
-            Browse compact summaries, follow their evidence, and inspect what reached a task.
+            Explore knowledge, source records and the evidence used in each turn.{' '}
+            {page.data?.enabled && <> · {page.data.language}</>}
           </p>
         </div>
         <details className="memory-maintenance">
@@ -139,10 +146,10 @@ export function MemoryView({
         <>
           <nav className="memory-tabs" aria-label="Memory sections">
             <button
-              aria-pressed={section === 'summaries'}
-              onClick={() => changeSection('summaries')}
+              aria-pressed={section === 'knowledge'}
+              onClick={() => changeSection('knowledge')}
             >
-              Summaries <span aria-hidden="true">{page.data.summary_count}</span>
+              Knowledge <span aria-hidden="true">{page.data.knowledge_count}</span>
             </button>
             <button aria-pressed={section === 'sources'} onClick={() => changeSection('sources')}>
               Sources <span aria-hidden="true">{page.data.count}</span>
@@ -154,7 +161,7 @@ export function MemoryView({
               >
                 Injections{' '}
                 <span aria-hidden="true">
-                  {injections.data?.items.length ?? '…'}
+                  {injections.data ? turnOffset + injections.data.items.length : '…'}
                   {injections.data?.has_more ? '+' : ''}
                 </span>
               </button>
@@ -165,6 +172,8 @@ export function MemoryView({
               className="memory-search"
               onSubmit={(event) => {
                 event.preventDefault();
+                setOffset(0);
+                setSelectedKnowledge(null);
                 setSearch(input.trim());
                 setSelected(null);
               }}
@@ -173,8 +182,8 @@ export function MemoryView({
                 <input
                   aria-label="Search memory"
                   placeholder={
-                    section === 'summaries'
-                      ? 'Search contexts or summary text…'
+                    section === 'knowledge'
+                      ? 'Search knowledge, PRs, symbols or paths…'
                       : 'Search source summaries…'
                   }
                   maxLength={256}
@@ -186,10 +195,12 @@ export function MemoryView({
                 aria-label="Memory audience"
                 value={domain}
                 onChange={(event) => {
+                  setOffset(0);
+                  setRole('');
                   setDomain(event.target.value);
                   setTopic('');
                   setSelected(null);
-                  setSelectedSummary(null);
+                  setSelectedKnowledge(null);
                 }}
               >
                 <option value="">All audiences</option>
@@ -199,11 +210,30 @@ export function MemoryView({
                   </option>
                 ))}
               </select>
+              {section === 'knowledge' && (
+                <select
+                  aria-label="Knowledge role"
+                  value={role}
+                  onChange={(event) => {
+                    setRole(event.target.value);
+                    setSelectedKnowledge(null);
+                    setOffset(0);
+                  }}
+                >
+                  <option value="">All roles</option>
+                  {page.data.audiences.map((value) => (
+                    <option key={value} value={value}>
+                      {roleLabel(value)}
+                    </option>
+                  ))}
+                </select>
+              )}
               {section === 'sources' && (
                 <select
                   aria-label="Memory topic"
                   value={topic}
                   onChange={(event) => {
+                    setOffset(0);
                     setTopic(event.target.value);
                     setSelected(null);
                   }}
@@ -217,11 +247,14 @@ export function MemoryView({
                 </select>
               )}
               <button type="submit">Search</button>
-              {(search || topic || domain) && (
+              {(search || topic || domain || role) && (
                 <button
                   type="button"
                   className="quiet"
                   onClick={() => {
+                    setOffset(0);
+                    setRole('');
+                    setSelectedKnowledge(null);
                     setInput('');
                     setSearch('');
                     setTopic('');
@@ -234,57 +267,54 @@ export function MemoryView({
               )}
             </form>
           )}
-          {section === 'summaries' && (
-            <section aria-label="Context summaries">
+          {section === 'knowledge' && (
+            <section aria-label="Knowledge entries">
               <p className="memory-section-hint">
-                One rolling summary per session and audience. Select one to read its conclusions and
-                supporting sources.
+                Project knowledge is shared within its audience. Role-specific entries are used only
+                by that role.
               </p>
-              {summaries.length === 0 ? (
-                <p className="empty">
-                  {search || domain
-                    ? 'No summaries match these filters.'
-                    : 'No context summaries yet. They appear after background consolidation.'}
-                </p>
-              ) : (
-                <div className="memory-layout">
-                  <div className="memory-list" aria-label="Summary results">
-                    <div className="memory-list-heading">{summaries.length} context summaries</div>
-                    {summaries.map((item) => (
-                      <button
-                        key={item.id}
-                        className={
-                          'memory-summary-row' + (summary?.id === item.id ? ' selected' : '')
-                        }
-                        aria-pressed={summary?.id === item.id}
-                        onClick={() => {
-                          setSelectedSummary(item.id);
-                          revealReader();
-                        }}
-                      >
-                        <span className="memory-row-heading">
-                          <strong>{summaryTitle(item)}</strong>
-                          <SummaryStatus summary={item} />
-                        </span>
-                        <span>{audienceLabel(item.domain)}</span>
-                        <small>
-                          {item.sources.length} sources · <Time value={item.updated_at} />
-                        </small>
-                      </button>
-                    ))}
-                  </div>
-                  <div ref={reader} className="memory-reader">
-                    {summary && (
-                      <SummaryReader
-                        key={summary.id}
-                        summary={summary}
-                        sourceTitles={sourceTitles}
-                        openSource={openSource}
-                      />
-                    )}
-                  </div>
+              <div className="memory-layout">
+                <div key={offset} className="memory-list" aria-label="Knowledge results">
+                  <Pages
+                    offset={offset}
+                    count={entries.length}
+                    total={page.data.knowledge_matches}
+                    more={offset + entries.length < page.data.knowledge_matches}
+                    go={setOffset}
+                  />
+                  {!entries.length && <p className="empty">No matching knowledge.</p>}
+                  {entries.map((item) => (
+                    <button
+                      key={item.id}
+                      className={
+                        'memory-knowledge-row' + (current?.id === item.id ? ' selected' : '')
+                      }
+                      aria-pressed={current?.id === item.id}
+                      onClick={() => {
+                        setSelectedKnowledge(item.id);
+                        revealReader();
+                      }}
+                    >
+                      <strong>{item.subject}</strong>
+                      <span>{item.context_key.replace(/^github:/, '')}</span>
+                      <small>
+                        {roleLabel(item.audience)} · {audienceLabel(item.domain)}{' '}
+                        {item.stale && <span className="memory-state stale"> · Needs refresh</span>}
+                      </small>
+                    </button>
+                  ))}
                 </div>
-              )}
+                <div ref={reader} className="memory-reader">
+                  {current && (
+                    <KnowledgeReader
+                      key={current.id}
+                      item={current}
+                      sourceTitles={sourceTitles}
+                      openSource={openSource}
+                    />
+                  )}
+                </div>
+              </div>
             </section>
           )}
           {section === 'sources' && (
@@ -294,11 +324,21 @@ export function MemoryView({
                 a source to read the full account and its task references.
               </p>
               <div className="memory-layout">
-                <div className="memory-list" aria-label="Memory results" aria-busy={page.loading}>
-                  <div className="memory-list-heading">
-                    {page.data.items.length}
-                    {page.data.has_more ? '+' : ''} sources shown
-                  </div>
+                <div
+                  key={offset}
+                  className="memory-list"
+                  aria-label="Memory results"
+                  aria-busy={page.loading}
+                >
+                  <Pages
+                    offset={offset}
+                    count={page.data.items.length}
+                    more={page.data.has_more}
+                    go={(value) => {
+                      setOffset(value);
+                      setSelected(null);
+                    }}
+                  />
                   {page.data.items.map((item) => (
                     <button
                       key={item.id}
@@ -319,11 +359,6 @@ export function MemoryView({
                   {page.data.items.length === 0 && (
                     <p className="empty">No matching source summaries.</p>
                   )}
-                  {page.data.has_more && (
-                    <p className="empty">
-                      Refine the search or choose an audience to see more sources.
-                    </p>
-                  )}
                 </div>
                 <div ref={reader} className="memory-reader">
                   <article className="memory-document" aria-label="Source summary details">
@@ -331,7 +366,7 @@ export function MemoryView({
                       <div className="memory-placeholder">
                         <h2>Follow the evidence</h2>
                         <p>
-                          Select a source from the list, or open a reference from a context summary.
+                          Select a source from the list, or open a reference from a knowledge entry.
                         </p>
                       </div>
                     )}
@@ -385,20 +420,11 @@ export function MemoryView({
                       <Time value={injection.started_at} />
                     </span>
                     <span className="memory-turn-count">
-                      {injection.selected.length} summaries · {(injection.bytes / 1024).toFixed(1)}{' '}
-                      / 8 KiB
+                      {injection.selected.length} selected · {injection.bytes.toLocaleString()}{' '}
+                      bytes
                     </span>
                   </summary>
                   <div className="memory-injection-content">
-                    <div className="memory-budget">
-                      <meter
-                        min={0}
-                        max={8192}
-                        value={injection.bytes}
-                        aria-label="Injected memory budget"
-                      />
-                      <span>{injection.bytes.toLocaleString()} of 8,192 bytes</span>
-                    </div>
                     <p className="subtle">
                       {injection.selected.length} selected · {injection.skipped.length} skipped
                     </p>
@@ -424,12 +450,25 @@ export function MemoryView({
                             </div>
                             <details>
                               <summary>
-                                {page.data?.summaries.find((summary) => summary.id === item.id)
-                                  ?.context_key ?? item.id.slice(0, 12)}
+                                {entries.find(
+                                  (entry) =>
+                                    entry.id === item.id && entry.revision === item.revision,
+                                )?.context_key ?? item.id.slice(0, 12)}
                               </summary>
+                              <button
+                                className="quiet"
+                                onClick={() => {
+                                  changeSection('knowledge');
+                                  setDomain('');
+                                  setSearch(item.id);
+                                  setInput(item.id);
+                                }}
+                              >
+                                Find current record
+                              </button>
                               <dl className="memory-record">
                                 <div>
-                                  <dt>Summary ID</dt>
+                                  <dt>Record ID</dt>
                                   <dd>
                                     <code>{item.id}</code>
                                   </dd>
@@ -452,7 +491,7 @@ export function MemoryView({
                         ))}
                       </ul>
                       {!injection.selected.length && !injection.skipped.length && (
-                        <p className="subtle">No summaries were considered.</p>
+                        <p className="subtle">No matching entries.</p>
                       )}
                     </details>
                     <RecordDetails>
@@ -476,8 +515,11 @@ export function MemoryView({
                   </div>
                 </details>
               ))}
+              {turnOffset > 0 && (
+                <button onClick={() => setTurnOffset(turnOffset - 20)}>Newer turns</button>
+              )}
               {injections.data?.has_more && (
-                <p className="subtle">Showing the 20 most recent injections.</p>
+                <button onClick={() => setTurnOffset(turnOffset + 20)}>Older turns</button>
               )}
             </section>
           )}
@@ -491,96 +533,120 @@ function audienceLabel(domain: string) {
   return domain === 'public' ? 'Public' : domain.replace(/^shared:github:/, '');
 }
 
-function summaryTitle(summary: MemorySummary) {
-  return summary.body.match(SUMMARY_HEADING)?.[1] ?? summary.context_key.replace(/^github:/, '');
-}
-
-function SummaryStatus({ summary }: { summary: MemorySummary }) {
+function roleLabel(role: string) {
   return (
-    <span className={'memory-state ' + (summary.stale ? 'stale' : 'ready')}>
-      {summary.stale ? 'Needs refresh' : summary.body ? 'Ready' : 'Empty'}
-    </span>
+    (
+      {
+        project: 'Project',
+        'github_reviewer.codenip': 'Codenip router',
+        'github_reviewer.review': 'Reviewer',
+        'github_pr_maker.create': 'PR maker',
+        'github_pr_maker.followup': 'PR follow-up',
+      } as Record<string, string>
+    )[role] ?? role
   );
 }
 
-function SummaryReader({
-  summary,
+function Pages({
+  offset,
+  count,
+  total,
+  more,
+  go,
+}: {
+  offset: number;
+  count: number;
+  total?: number;
+  more: boolean;
+  go: (v: number) => void;
+}) {
+  return (
+    <div className="memory-list-heading">
+      <span>
+        {count ? offset + 1 + '–' + (offset + count) : 0}
+        {total !== undefined && ' of ' + total.toLocaleString()}
+      </span>
+      {offset > 0 && <button onClick={() => go(offset - PAGE_SIZE)}>Previous</button>}
+      {more && <button onClick={() => go(offset + PAGE_SIZE)}>Next</button>}
+    </div>
+  );
+}
+
+function KnowledgeReader({
+  item,
   sourceTitles,
   openSource,
 }: {
-  summary: MemorySummary;
+  item: Knowledge;
   sourceTitles: Map<string, string>;
   openSource: (id: string) => void;
 }) {
-  const heading = summary.body.match(SUMMARY_HEADING)?.[0];
   return (
-    <article className="memory-document" aria-label="Context summary details">
+    <article className="memory-document" aria-label="Knowledge details">
       <div className="memory-document-heading">
-        {heading ? (
-          <MemoryMarkdown onSelect={openSource}>{heading}</MemoryMarkdown>
-        ) : (
-          <h2>{summaryTitle(summary)}</h2>
-        )}
-        <SummaryStatus summary={summary} />
+        <h2>{item.subject}</h2>
+        <span className="memory-state ready">{roleLabel(item.audience)}</span>
       </div>
       <p className="memory-byline">
-        {audienceLabel(summary.domain)} · Updated <Time value={summary.updated_at} />
+        {item.context_key} · generation {item.context_generation} ·{' '}
+        <Time value={item.updated_at} label="Updated" />
       </p>
-      {summary.stale && (
+      {item.stale && (
         <p className="notice">
-          Sources changed. This summary will be used again after it is refreshed.
+          Source changed. This entry is excluded from recall until refreshed.
         </p>
       )}
-      {summary.body ? (
-        <MemoryMarkdown onSelect={openSource}>
-          {heading ? summary.body.slice(heading.length) : summary.body}
-        </MemoryMarkdown>
-      ) : (
-        <p className="empty">No information was retained for this context.</p>
-      )}
-      <details className="memory-disclosure">
-        <summary>Supporting sources ({summary.sources.length})</summary>
-        <ul className="memory-sources">
-          {summary.sources.map((id) => (
-            <li key={id}>
-              <button className="quiet" onClick={() => openSource(id)}>
-                {sourceTitles.get(id) ?? 'Source ' + id.slice(0, 12)}
-              </button>
-            </li>
-          ))}
-        </ul>
-      </details>
+      <p className="memory-conclusion">{item.body}</p>
+      <dl className="memory-record">
+        {(
+          [
+            ['Topics', item.topics],
+            ['Symbols', item.symbols],
+            ['Paths', item.paths],
+          ] as const
+        ).map(
+          ([label, values]) =>
+            values.length > 0 && (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd className="memory-tags">
+                  {values.map((value) => (
+                    <code key={value}>{value}</code>
+                  ))}
+                </dd>
+              </div>
+            ),
+        )}
+      </dl>
+      <h3>Supporting sources</h3>
+      <ul className="memory-sources">
+        {item.sources.map((id) => (
+          <li key={id}>
+            <button className="quiet" onClick={() => openSource(id)}>
+              {sourceTitles.get(id) ?? item.context_key}
+            </button>
+          </li>
+        ))}
+      </ul>
       <RecordDetails>
         <div>
-          <dt>Context</dt>
-          <dd>
-            {summary.context_key} · generation {summary.context_generation}
-          </dd>
-        </div>
-        <div>
           <dt>Audience</dt>
-          <dd>{summary.domain}</dd>
+          <dd>{item.domain}</dd>
         </div>
         <div>
-          <dt>Summary ID</dt>
+          <dt>Role</dt>
+          <dd>{item.audience}</dd>
+        </div>
+        <div>
+          <dt>Knowledge ID</dt>
           <dd>
-            <code>{summary.id}</code>
+            <code>{item.id}</code>
           </dd>
         </div>
         <div>
           <dt>Revision</dt>
           <dd>
-            <code>{summary.revision}</code>
-          </dd>
-        </div>
-        <div>
-          <dt>Injection size</dt>
-          <dd>
-            {
-              new TextEncoder().encode(JSON.stringify({ id: summary.id, body: summary.body }))
-                .length
-            }{' '}
-            / 1,024 bytes
+            <code>{item.revision}</code>
           </dd>
         </div>
       </RecordDetails>
@@ -676,7 +742,9 @@ function RecordDetails({ children }: { children: ReactNode }) {
   );
 }
 
-function selectionReason(reason: string) {
+function selectionReason(reason: string): string {
+  const [match, role] = reason.split(' · ');
+  if (role) return selectionReason(match) + ' · ' + roleLabel(role);
   if (reason.startsWith('topic:')) return 'Topic match: ' + reason.slice(6).split(',').join(', ');
   return (
     (
@@ -688,6 +756,7 @@ function selectionReason(reason: string) {
         empty: 'Empty summary',
         stale: 'Awaiting refresh',
         irrelevant: 'No topic match',
+        duplicate: 'Duplicate evidence',
         budget: 'Would exceed the turn budget',
       } as Record<string, string>
     )[reason] ?? reason
