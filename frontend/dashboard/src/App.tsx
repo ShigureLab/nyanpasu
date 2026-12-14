@@ -118,7 +118,10 @@ export function App({ onSignOut }: { onSignOut?: () => void }) {
               key={item}
               aria-current={view === item ? 'page' : undefined}
               onClick={() =>
-                navigate({ view: item, ...(item === 'memory' ? { memory_task: null } : {}) })
+                navigate({
+                  view: item,
+                  ...(item === 'memory' ? { memory_task: null, memory_reviewer: null } : {}),
+                })
               }
             >
               {item[0]!.toUpperCase() + item.slice(1)}
@@ -291,6 +294,7 @@ export function App({ onSignOut }: { onSignOut?: () => void }) {
         {view === 'memory' && (
           <MemoryView
             key={selection.get('memory_task') ?? 'all'}
+            reviewer={selection.get('memory_reviewer')}
             taskId={selection.get('memory_task')}
             navigate={navigate}
             live={live}
@@ -469,7 +473,11 @@ function Tasks({
                 Lifecycle: {detail.data.lifecycle} · Generation {detail.data.context_generation}
               </p>
               <ExecutionDetails kind={detail.data.kind} execution={detail.data.execution} />
-              <button onClick={() => navigate({ view: 'memory', memory_task: taskId })}>
+              <button
+                onClick={() =>
+                  navigate({ view: 'memory', memory_task: taskId, memory_reviewer: null })
+                }
+              >
                 Inspect task memory →
               </button>
               {detail.data.spawned_by_task_id && (

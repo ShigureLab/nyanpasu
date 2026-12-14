@@ -130,6 +130,29 @@ test.describe('memory', () => {
     await page.goto('/dashboard?view=memory');
   });
 
+  test('reviewer checks retain provenance and separate repeated feedback', async ({ page }) => {
+    await page.getByRole('button', { name: 'Reviewers', exact: true }).click();
+    const details = page.getByRole('article', { name: 'Reviewer details' });
+    await expect(details).toContainText('@Ada');
+    await expect(details).toContainText('Single PR');
+    await page.getByLabel('Review evidence').selectOption('repeated');
+    await expect(details).not.toContainText('Single PR');
+    await details.getByText('Original feedback (2)').click();
+    await expect(details.getByRole('link').last()).toHaveAttribute(
+      'href',
+      'https://github.com/demo/repo/pull/2#discussion_r2',
+    );
+    await details.getByText('Recent injections').click();
+    await expect(details).toContainText('No recorded injections.');
+    await page.getByLabel('Search memory').fill('missing');
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
+    await expect(page.getByText('No matching reviewers.')).toBeVisible();
+    await page.getByRole('button', { name: 'Clear filters' }).click();
+    await expect(details).toContainText('租约释放');
+    await page.getByRole('button', { name: 'Sources', exact: true }).click();
+    await expect(page.getByLabel('Memory results')).toBeVisible();
+  });
+
   test('global sections show one detail and filter audiences on the server', async ({ page }) => {
     const sections = page.getByRole('navigation', { name: 'Memory sections' });
     const summaries = page.getByRole('region', { name: 'Knowledge entries' });

@@ -206,6 +206,10 @@ Webhook endpoint:
 POST /plugins/github-reviewer/webhook
 ```
 
+A GitHub review request for an individual developer queues a review from that developer’s perspective, even on an unchanged head. The webhook and the timeline poller both recognize requests. Nyanpasu checks the live reviewer list at admission and again before starting work. It drops withdrawn requests while preserving other queued triggers. Team requests do not select individuals. A request addressed to the configured agent retains the normal direct request behavior.
+
+During a code review, the main agent and Codenip coordinator can receive up to three relevant historical checks within their own memory budgets, capped at 750 and 360 UTF-8 bytes respectively. When reviewers are pending, only their matching checks qualify. A newly requested reviewer gets priority and each matching reviewer gets a first choice before another gets a second. Without requests, checks require evidence from at least two distinct PRs. If no history matches, the review proceeds normally. Nyanpasu makes its own assessment and cannot approve or comment on another reviewer’s behalf.
+
 To explicitly request a review, include `/review` in a PR comment, inline review comment, or review body, just like mentioning the configured `@github_login`. The command is case-insensitive and must be a standalone token (for example, `please /review`); strings such as `/reviewer`, `docs/review`, and `https://example.com/review` do not match. New and edited comments are supported through both webhooks and polling. Comments and reviews authored by the configured agent itself are ignored.
 
 Manual plugin commands:

@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Annotated
 from fastapi import APIRouter, HTTPException, Query
 
 from nyanpasu.models import AgentTask
-from nyanpasu.transcript.models import MemoryInjectionPage, MemoryPage
+from nyanpasu.transcript.models import MemoryInjectionPage, MemoryPage, ReviewerPage, ReviewerUses
 from nyanpasu.transcript.source import iso_time
 from nyanpasu_memory.context import audiences
 from nyanpasu_memory.store import MemoryAccess, MemoryNotFound, MemoryService, MemorySource
@@ -137,6 +137,31 @@ def memory_router(config: NyanpasuConfig, reader: TranscriptReader, memory: Memo
             ],
             "has_more": len(rows) > limit,
         }
+
+    @router.get("/reviewers", response_model=ReviewerPage)
+    def reviewers():
+        if not config.memory.enabled:
+            return {"items": []}
+        profiles = memory.reviewer_profiles(MemoryAccess(memory.list_domains()))
+        return {"items": sorted(profiles, key=lambda p: (-len(p.preferences), -p.reviewed_prs, p.actor.casefold()))}
+
+    @router.get("/reviewers/{preference_id}/uses", response_model=ReviewerUses)
+    def uses(preference_id: str):
+        if not config.memory.enabled:
+            return {"items": []}
+        with reader.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT t.task_id, t.turn_id, t.started_at,
+                       json_extract(s.value,'$.revision') AS revision,
+                       json_extract(s.value,'$.reason') AS reason
+                FROM task_turns t, json_each(t.memory_context_json,'$.selected') s
+                WHERE instr(t.memory_context_json,?)>0 AND json_extract(s.value,'$.id')=?
+                ORDER BY t.started_at DESC LIMIT 20
+            """,
+                (preference_id, preference_id),
+            ).fetchall()
+        return {"items": [{**dict(r), "started_at": iso_time(r["started_at"])} for r in rows]}
 
     @router.get("/{source_id}", response_model=MemorySource)
     def read_memory(source_id: str, task_id: str | None = None):

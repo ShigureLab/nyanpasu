@@ -10,7 +10,8 @@ from typing import Any
 from fastapi import APIRouter
 from nyanpasu_memory.context import build_memory_context
 from nyanpasu_memory.knowledge import KnowledgePoint
-from nyanpasu_memory.store import MemoryAccess, MemoryService
+from nyanpasu_memory.reviewers import ProposedPattern, ReviewerDraft
+from nyanpasu_memory.store import MemoryAccess, MemoryService, Participation
 from pydantic import SecretStr
 
 from nyanpasu.agent import AgentService
@@ -167,6 +168,43 @@ def fixture_app():
     )
     memory = MemoryService(config.memory_dir)
     public_access = MemoryAccess(("public",), "public")
+    for number in [1, 2]:
+        memory.record_participation(
+            public_access,
+            f"github:demo/repo#{number}",
+            [
+                Participation(
+                    "demo/repo",
+                    "Ada",
+                    "inline comment",
+                    "lib/leases.py",
+                    "verify lease release",
+                    "2026-12-04T05:00:00Z",
+                    f"https://github.com/demo/repo/pull/{number}#discussion_r{number}",
+                )
+            ],
+            author="Lin",
+        )
+    (source,) = memory.reviewer_inputs(public_access)
+    draft = ReviewerDraft(
+        items=[
+            ProposedPattern(
+                subject="租约释放",
+                applies_to="长时间任务提前结束时",
+                body="确认任务取消后也会释放租约。",
+                topics=["leases", "cancellation"],
+                evidence=[1, 2],
+            ),
+            ProposedPattern(
+                subject="并发更新",
+                applies_to="同时写入时",
+                body="检查更新是否可能丢失。",
+                topics=["concurrency"],
+                evidence=[1],
+            ),
+        ]
+    )
+    memory.publish_reviewer(public_access, source, source.record("zh-CN", draft))
     memory.checkpoint_source(
         public_access,
         "fixture-task",

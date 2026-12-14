@@ -11,6 +11,7 @@ from nyanpasu.plugins import PluginRegistry
 from nyanpasu.store import StateStore
 from nyanpasu.web import create_app
 from tests.test_memory import point
+from tests.test_reviewer_memory import draft, feedback
 from tests.test_web import FakeAgent
 
 
@@ -276,6 +277,13 @@ async def test_task_memory_injections_preserve_turn_evidence_and_require_authent
         "selected": [{"id": "a" * 32, "revision": "b" * 64, "reason": "current_context"}],
         "skipped": [{"id": "c" * 32, "revision": "d" * 64, "reason": "budget"}],
     }
+    memory = MemoryService(config.memory_dir)
+    access = MemoryAccess(("public",), "public")
+    memory.record_participation(access, "pr1", [feedback()], author="Lin")
+    (source,) = memory.reviewer_inputs(access)
+    memory.publish_reviewer(access, source, source.record("zh-CN", draft(1)))
+    (point,) = memory.reviewer_profiles(access)[0].preferences
+    recorded["selected"].append({"id": point.id, "revision": point.revision, "reason": "requested_reviewer:Ada"})
     store.bind_task_execution("inspected", "thread", "old", memory_context=recorded)
     latest = {"prompt": "", "bytes": 0, "selected": [], "skipped": []}
     store.bind_task_execution("inspected", "thread", "new", memory_context=latest)
@@ -285,7 +293,15 @@ async def test_task_memory_injections_preserve_turn_evidence_and_require_authent
     async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as client:
         url = "/api/memory/injections?task_id=inspected"
         assert (await client.get(url)).status_code == 401
+        uses = f"/api/memory/reviewers/{point.id}/uses"
+        assert (await client.get("/api/memory/reviewers")).status_code == 401
+        assert (await client.get(uses)).status_code == 401
         client.headers["Authorization"] = "Bearer operator-token"
+        response = await client.get("/api/memory/reviewers")
+        assert response.json()["items"][0]["preferences"][0]["sources"][0]["url"] == feedback().url
+        assert feedback().detail not in response.text
+        assert {r["turn_id"] for r in (await client.get(uses)).json()["items"]} == {"old", "turn"}
+        assert (await client.get("/api/memory/reviewers/" + ("c" * 32) + "/uses")).json()["items"] == []
         assert (await client.get("/api/memory/injections")).status_code == 422
         assert (await client.get("/api/memory/injections?task_id=missing")).status_code == 404
         limited = (await client.get(url + "&limit=1")).json()

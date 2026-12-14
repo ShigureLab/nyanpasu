@@ -2107,6 +2107,24 @@ dd code {
 .memory-document-heading {
   align-items: baseline;
 }
+.reviewer-check + .reviewer-check {
+  margin-top: 24px;
+  padding-top: 24px;
+  border-top: 1px solid var(--line);
+}
+.reviewer-check .memory-document-heading h3 {
+  margin: 0;
+  line-height: 1.5;
+}
+.reviewer-check .subtle {
+  margin: 8px 0;
+}
+.reviewer-check .memory-conclusion {
+  margin: 12px 0;
+}
+.reviewer-check .memory-state {
+  flex-shrink: 0;
+}
 .memory-document-heading h2 {
   font-size: 18px;
   margin-bottom: 5px;

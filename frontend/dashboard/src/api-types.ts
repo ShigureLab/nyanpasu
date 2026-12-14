@@ -18,6 +18,8 @@ export interface TranscriptContract {
   memory: MemoryPage;
   memory_source: MemorySource;
   memory_injections: MemoryInjectionPage;
+  reviewers: ReviewerPage;
+  reviewer_uses: ReviewerUses;
   model_usage: ModelUsageSnapshot;
   [k: string]: unknown;
 }
@@ -570,6 +572,60 @@ export interface MemoryInjection {
 }
 export interface MemoryInjectionSelection {
   id: string;
+  revision: string;
+  reason: string;
+  [k: string]: unknown;
+}
+export interface ReviewerPage {
+  items: ReviewerProfile[];
+  [k: string]: unknown;
+}
+export interface ReviewerProfile {
+  domain: string;
+  repository: string;
+  actor: string;
+  reviewed_prs: number;
+  updated_at: string;
+  preferences: ReviewPreference[];
+  [k: string]: unknown;
+}
+export interface ReviewPreference {
+  subject: string;
+  applies_to: string;
+  body: string;
+  /**
+   * @maxItems 8
+   */
+  topics:
+    | []
+    | [string]
+    | [string, string]
+    | [string, string, string]
+    | [string, string, string, string]
+    | [string, string, string, string, string]
+    | [string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string]
+    | [string, string, string, string, string, string, string, string];
+  id: string;
+  revision: string;
+  sources: ReviewReference[];
+  pr_count: number;
+}
+export interface ReviewReference {
+  context: string;
+  path: string;
+  observed_at: string;
+  url: string;
+  [k: string]: unknown;
+}
+export interface ReviewerUses {
+  items: ReviewerUse[];
+  [k: string]: unknown;
+}
+export interface ReviewerUse {
+  task_id: string;
+  turn_id: string;
+  started_at: string;
   revision: string;
   reason: string;
   [k: string]: unknown;

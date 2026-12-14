@@ -1,27 +1,33 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import Markdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { ReviewerList } from './Reviewers';
 import type { MemoryInjectionPage, MemoryPage, MemorySource, Knowledge } from './api-types';
 import { backendLabel, query, useResource, type Navigate } from './api';
 import { Time } from './Time';
 
-type MemorySection = 'knowledge' | 'sources' | 'injections';
+type MemorySection = 'reviewers' | 'knowledge' | 'sources' | 'injections';
 const PAGE_SIZE = 50;
 
 export function MemoryView({
   taskId,
+  reviewer,
   navigate,
   live,
   refresh,
 }: {
   taskId: string | null;
+  reviewer: string | null;
   navigate: Navigate;
   live: boolean;
   refresh: number;
 }) {
-  const [section, setSection] = useState<MemorySection>(taskId ? 'injections' : 'knowledge');
-  const [input, setInput] = useState('');
-  const [search, setSearch] = useState('');
+  const [section, setSection] = useState<MemorySection>(
+    taskId ? 'injections' : reviewer ? 'reviewers' : 'knowledge',
+  );
+  const initial = reviewer && reviewer !== 'all' ? reviewer : '';
+  const [input, setInput] = useState(initial);
+  const [search, setSearch] = useState(initial);
   const [role, setRole] = useState('');
   const [turnOffset, setTurnOffset] = useState(0);
   const [offset, setOffset] = useState(0);
@@ -78,6 +84,7 @@ export function MemoryView({
 
   function changeSection(value: MemorySection) {
     setReveal(false);
+    if (reviewer) navigate({ memory_reviewer: null }, true);
     setSection(value);
     setRole('');
     setOffset(0);
@@ -123,6 +130,13 @@ export function MemoryView({
             >
               Consolidation tasks
             </button>
+            <button
+              onClick={() =>
+                navigate({ view: 'tasks', kind: 'memory_reviewer', backend: null, task: null })
+              }
+            >
+              Reviewer memory tasks
+            </button>
           </div>
         </details>
       </header>
@@ -154,6 +168,17 @@ export function MemoryView({
             <button aria-pressed={section === 'sources'} onClick={() => changeSection('sources')}>
               Sources <span aria-hidden="true">{page.data.count}</span>
             </button>
+            {!taskId && (
+              <button
+                aria-pressed={section === 'reviewers'}
+                onClick={() => {
+                  changeSection('reviewers');
+                  navigate({ memory_reviewer: 'all' });
+                }}
+              >
+                Reviewers
+              </button>
+            )}
             {taskId && (
               <button
                 aria-pressed={section === 'injections'}
@@ -184,7 +209,9 @@ export function MemoryView({
                   placeholder={
                     section === 'knowledge'
                       ? 'Search knowledge, PRs, symbols or paths…'
-                      : 'Search source summaries…'
+                      : section === 'reviewers'
+                        ? 'Search reviewers, checks, paths or PRs…'
+                        : 'Search source summaries…'
                   }
                   maxLength={256}
                   value={input}
@@ -226,6 +253,17 @@ export function MemoryView({
                       {roleLabel(value)}
                     </option>
                   ))}
+                </select>
+              )}
+              {section === 'reviewers' && (
+                <select
+                  aria-label="Review evidence"
+                  value={role}
+                  onChange={(e) => setRole(e.target.value)}
+                >
+                  <option value="">All evidence</option>
+                  <option value="repeated">Multiple PRs</option>
+                  <option value="once">Single PR</option>
                 </select>
               )}
               {section === 'sources' && (
@@ -391,6 +429,16 @@ export function MemoryView({
               </div>
             </section>
           )}
+          {section === 'reviewers' && !taskId && (
+            <ReviewerList
+              search={search}
+              domain={domain}
+              filter={role}
+              navigate={navigate}
+              live={live}
+              refresh={refresh}
+            />
+          )}
           {section === 'injections' && taskId && (
             <section aria-label="Injected memory" className="memory-injections">
               <p className="memory-section-hint">
@@ -458,6 +506,10 @@ export function MemoryView({
                               <button
                                 className="quiet"
                                 onClick={() => {
+                                  if (item.reason.includes('reviewer:')) {
+                                    navigate({ memory_task: null, memory_reviewer: item.id });
+                                    return;
+                                  }
                                   changeSection('knowledge');
                                   setDomain('');
                                   setSearch(item.id);
@@ -744,7 +796,15 @@ function RecordDetails({ children }: { children: ReactNode }) {
 
 function selectionReason(reason: string): string {
   const [match, role] = reason.split(' · ');
-  if (role) return selectionReason(match) + ' · ' + roleLabel(role);
+  if (role)
+    return (
+      selectionReason(match) +
+      ' · ' +
+      (role.includes('reviewer:') ? selectionReason(role) : roleLabel(role))
+    );
+  if (reason.startsWith('requested_reviewer:'))
+    return 'Requested reviewer @' + reason.split(':')[1];
+  if (reason.startsWith('reviewer:')) return 'Repeated feedback from @' + reason.split(':')[1];
   if (reason.startsWith('topic:')) return 'Topic match: ' + reason.slice(6).split(',').join(', ');
   return (
     (

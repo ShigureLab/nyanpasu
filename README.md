@@ -67,6 +67,11 @@ backend = "codex"
 model = "gpt-6.1-terra"
 reasoning = "medium"
 
+[tasks.kinds.memory_reviewer.execution]
+backend = "codex"
+model = "gpt-6-luna"
+reasoning = "low"
+
 [plugins]
 enabled = ["github_reviewer"]
 
@@ -148,7 +153,11 @@ Tasks can follow knowledge references with `memory.describe`, `memory.search` (`
 
 The Dashboard's **Memory → Knowledge** view searches across subjects, conclusions, PR contexts, topics, symbols, paths and IDs. Filter by domain and role, then open a supporting source to inspect the full account and its task and native evidence references. **Sources** includes published accounts without knowledge. **Inspect task memory** limits browsing to that task's access. **Injections** preserves the exact text, selected revisions, reasons and byte count for each recorded turn. These receipts establish what the agent received, independently of later knowledge edits.
 
-Both stages use the normal task queue and backend routing. Configure `tasks.kinds.memory_extraction` and `tasks.kinds.memory_consolidation` independently; an omitted kind inherits normal task defaults. The [complete example](examples/config.toml) gives them a separate backend with model credentials. `memory.enabled = false` disables all memory use; `memory.consolidate = false` disables production while retaining reads. `memory.max_results_per_search` sets the default and maximum result count from 1 to 100.
+**Memory → Reviewers** shows the review checks learned for each GitHub login and repository. Search by reviewer, symbol, path or PR. Each check lists its applicable conditions, original comments and distinct PR count. Open **Recent injections** to inspect up to 20 turns that received it. The recorded prompt shows the exact historical version, even if the check has since changed.
+
+The background task `memory_reviewer` uses `memory.language` and its own execution policy. It reads attributed review bodies and inline comments from the domain’s participation index. Self-reviews, recognized automation and empty approvals do not establish a preference. The model cites numbered observations. The service resolves those numbers to original URLs, counts each PR once, and stores up to 12 checks per reviewer in the domain’s `reviewers/` directory. Appended feedback updates the existing profile. Changes to indexed evidence invalidate the affected profile until it is rebuilt.
+
+All three jobs use the normal task queue and backend routing. Configure `tasks.kinds.memory_extraction`, `tasks.kinds.memory_consolidation` and `tasks.kinds.memory_reviewer` independently. An omitted kind inherits normal task defaults. The [complete example](examples/config.toml) gives them a separate backend with model credentials. `memory.enabled = false` disables all memory use; `memory.consolidate = false` disables production while retaining reads. `memory.max_results_per_search` sets the default and maximum result count from 1 to 100.
 
 Retry failed maintenance for a completed source task with:
 
