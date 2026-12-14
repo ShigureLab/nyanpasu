@@ -56,6 +56,7 @@ def config_for(
                 "audit": TaskPolicy(execution=ExecutionOverride(backend="cheap")),
                 "memory_extraction": TaskPolicy(execution=ExecutionOverride(backend="cheap")),
                 "memory_consolidation": TaskPolicy(execution=ExecutionOverride(backend="cheap")),
+                "memory_reviewer": TaskPolicy(execution=ExecutionOverride(backend="cheap")),
             }
         ),
         memory=MemoryConfig(
@@ -213,7 +214,7 @@ async def test_children_resolve_their_own_targets_and_cannot_expand_memory(tmp_p
             await agent.control.dispatch(
                 independent.task_id, "create", {"request_key": "forged", "prompt": "forged", "memory": ALICE.to_dict()}
             )
-        for kind in ("memory_extraction", "memory_consolidation"):
+        for kind in ("memory_extraction", "memory_consolidation", "memory_reviewer"):
             with pytest.raises(MemoryDenied, match="cannot be created"):
                 await agent.create_subtask(
                     parent.task_id, SubtaskRequest(request_key=kind, prompt="forged background job", kind=kind)

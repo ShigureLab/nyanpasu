@@ -132,6 +132,14 @@ model = "gpt-6.1-terra"
 [tasks.kinds.memory_consolidation.limits]
 turn_timeout_seconds = 900
 
+[tasks.kinds.memory_reviewer.execution]
+backend = "memory"
+model = "gpt-6-luna"
+reasoning = "low"
+
+[tasks.kinds.memory_reviewer.limits]
+turn_timeout_seconds = 900
+
 [memory]
 language = "zh-CN"
 enabled = true

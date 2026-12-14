@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from nyanpasu_memory.knowledge import Knowledge, KnowledgeOutput, KnowledgePoint
+from nyanpasu_memory.reviewers import Observation, ProfileRecord, ReviewerInput, ReviewerProfile
 from nyanpasu_memory.search import bm25_scores, tokenize, topic_terms
 
 if TYPE_CHECKING:
@@ -441,19 +442,26 @@ class MemoryService:
         return [source for _, source in matches[offset : offset + limit]]
 
     def record_participation(
-        self, access: MemoryAccess, context_key: str, observations: Sequence[Participation]
+        self, access: MemoryAccess, context_key: str, observations: Sequence[Participation], *, author: str = ""
     ) -> None:
         """Merge original provider records under the audience lock, independently of agent turns."""
         domain = self._write_domain(access)
         if not observations:
             return
         with self._locked(domain, write=True) as directory:
+            if not (directory / "manifest.json").exists():
+                self._commit(directory, self._manifest(directory, domain))
             repo = observations[0].repository.casefold()
             folder = directory / "participation" / hashlib.sha256(repo.encode()).hexdigest()
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
             path = folder / (hashlib.sha256(context_key.encode()).hexdigest() + ".json")
-            entries = json.loads(path.read_bytes())["entries"] if path.exists() else {}
-            changed = False
+            data: dict[str, Any] = (
+                json.loads(path.read_bytes()) if path.exists() else {"context": context_key, "entries": {}}
+            )
+            entries = data["entries"]
+            changed = bool(author and author != data.get("author"))
+            if changed:
+                data["author"] = author
             for item in observations:
                 if item.repository.casefold() != repo:
                     raise ValueError("participation for one context must belong to one repository")
@@ -465,7 +473,83 @@ class MemoryService:
                     entries[item.url] = value
                     changed = True
             if changed:
-                self._atomic_write(path, _json({"context": context_key, "entries": entries}))
+                self._atomic_write(path, _json(data))
+
+    def remove_participation(self, access: MemoryAccess, context_key: str, repository: str, url: str) -> None:
+        with self._locked(self._write_domain(access), write=True) as directory:
+            path = (
+                directory
+                / "participation"
+                / hashlib.sha256(repository.casefold().encode()).hexdigest()
+                / (hashlib.sha256(context_key.encode()).hexdigest() + ".json")
+            )
+            if path.exists():
+                data = json.loads(path.read_bytes())
+                if data["entries"].pop(url, None):
+                    self._atomic_write(path, _json(data))
+
+    @staticmethod
+    def _reviewer_inputs(directory: Path, domain: str, repository: str | None) -> list[ReviewerInput]:
+        folder = directory / "participation"
+        files = (
+            folder.glob("*/*.json")
+            if repository is None
+            else (folder / hashlib.sha256(repository.casefold().encode()).hexdigest()).glob("*.json")
+        )
+        groups: dict[tuple[str, str], list[Observation]] = {}
+        names = {}
+        for path in sorted(files):
+            data = json.loads(path.read_bytes())
+            author = data.get("author")
+            if not author:
+                continue
+            for entry in data["entries"].values():
+                key = (entry["repository"].casefold(), entry["actor"].casefold())
+                if (
+                    not entry["detail"].strip()
+                    or entry["role"] in {"dismissed", "pending"}
+                    or key[1] == author.casefold()
+                ):
+                    continue
+                groups.setdefault(key, []).append(
+                    Observation(data["context"], entry["path"], entry["observed_at"], entry["url"], entry["detail"])
+                )
+                names[key] = (entry["repository"], entry["actor"])
+        result = []
+        for key, items in groups.items():
+            repo, actor = names[key]
+            items.sort(key=lambda item: (item.observed_at, item.url))
+            source = ReviewerInput(domain, repo, actor, tuple(items), None)
+            path = directory / "reviewers" / (source.key + ".json")
+            if path.exists():
+                source = replace(source, previous=ProfileRecord.model_validate_json(path.read_bytes()))
+            result.append(source)
+        return result
+
+    def reviewer_inputs(self, access: MemoryAccess, repository: str | None = None) -> list[ReviewerInput]:
+        result = []
+        for domain in access.read_domains:
+            with self._locked(domain) as directory:
+                result.extend(self._reviewer_inputs(directory, domain, repository))
+        return result
+
+    def reviewer_profiles(self, access: MemoryAccess, repository: str | None = None) -> list[ReviewerProfile]:
+        return [profile for source in self.reviewer_inputs(access, repository) if (profile := source.profile())]
+
+    def publish_reviewer(self, access: MemoryAccess, source: ReviewerInput, record: ProfileRecord) -> None:
+        domain = self._write_domain(access)
+        if domain != source.domain or record.inputs != source.inputs:
+            raise ValueError("review profile requires its original evidence")
+        record.draft.check(set(range(1, len(record.inputs) + 1)))
+        with self._locked(domain, write=True) as directory:
+            current = next(
+                (s for s in self._reviewer_inputs(directory, domain, source.repository) if s.key == source.key), None
+            )
+            if current != source:
+                raise MemoryConflict("reviewer evidence or profile changed during extraction")
+            folder = directory / "reviewers"
+            folder.mkdir(mode=0o700, exist_ok=True)
+            self._atomic_write(folder / (source.key + ".json"), record.model_dump_json().encode())
 
     def find_participants(
         self, access: MemoryAccess, repository: str, query: str, *, limit: int = 5

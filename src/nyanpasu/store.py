@@ -711,7 +711,7 @@ class StateStore:
                     coalesce((SELECT min(started_at) FROM task_turns t WHERE t.task_id=r.task_id),created_at) AS source_order
                 FROM task_runs r WHERE spawned_by_task_id IS NULL
                     AND json_extract(task_json,'$.memory.write_domain')=?
-                    AND json_extract(task_json,'$.kind') NOT IN ('memory_extraction','memory_consolidation')""",
+                    AND json_extract(task_json,'$.kind') NOT IN ('memory_extraction','memory_consolidation','memory_reviewer')""",
                 (domain,),
             ).fetchall()
         return {row["task_id"]: (row["context_key"], row["context_generation"], row["source_order"]) for row in rows}
@@ -727,7 +727,7 @@ class StateStore:
                             r.created_at) AS source_order
                     FROM task_runs r WHERE r.spawned_by_task_id IS NULL AND r.coalesced_into IS NULL
                         AND r.status='completed' AND r.action='run'
-                        AND json_extract(r.task_json,'$.kind') NOT IN ('memory_extraction','memory_consolidation')
+                        AND json_extract(r.task_json,'$.kind') NOT IN ('memory_extraction','memory_consolidation','memory_reviewer')
                 )
                 SELECT source.task_json FROM contributions source JOIN contributions target
                     ON target.task_id=? AND source.domain=target.domain
@@ -751,7 +751,7 @@ class StateStore:
                     ) AS position
                     FROM task_runs r WHERE spawned_by_task_id IS NULL AND action='run' AND status='completed'
                         AND json_extract(task_json,'$.memory.write_domain') IS NOT NULL
-                        AND json_extract(task_json,'$.kind') NOT IN ('memory_extraction','memory_consolidation')
+                        AND json_extract(task_json,'$.kind') NOT IN ('memory_extraction','memory_consolidation','memory_reviewer')
                         AND EXISTS (SELECT 1 FROM task_turns t WHERE t.task_id=r.task_id)
                 )
                 SELECT source.task_json FROM contributions source WHERE position=1

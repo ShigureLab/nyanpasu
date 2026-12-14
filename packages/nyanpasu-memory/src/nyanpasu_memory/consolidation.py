@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from nyanpasu_memory.store import MemorySource
 
 MEMORY_PROMPT_VERSION = 4
-MEMORY_TASK_KINDS = frozenset({"memory_extraction", "memory_consolidation"})
+MEMORY_TASK_KINDS = frozenset({"memory_extraction", "memory_consolidation", "memory_reviewer"})
 EVIDENCE_BUDGET = 32_000
 EXTRACTION_WINDOW_BYTES = 64_000  # Packing target. A larger single checkpoint chunk travels intact.
 BLOCK_LIMIT = 8_000

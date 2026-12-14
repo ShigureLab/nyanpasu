@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from nyanpasu.config import MemoryAgentConfig
     from nyanpasu.models import AgentTask
     from nyanpasu_memory.knowledge import Knowledge
+    from nyanpasu_memory.reviewers import ReviewerProfile
     from nyanpasu_memory.store import KnowledgeBatch
 
 MEMORY_CONTEXT_MAX_BYTES = 8_192
@@ -52,8 +53,67 @@ def _fields(point: Knowledge) -> tuple[tuple[str, float], ...]:
     )
 
 
+def reviewer_scope(task: AgentTask, profile: MemoryAgentConfig) -> tuple[str, tuple[str, ...]]:
+    if "self" not in profile.read or task.kind not in {"github_reviewer.review", "github_reviewer.codenip"}:
+        return "", ()
+    metadata = task.metadata if task.kind == "github_reviewer.review" else task.metadata.get("inputs", {})
+    scope = metadata.get("reviewer_scope") or {}
+    return scope.get("repository", ""), tuple(name.casefold() for name in scope.get("requested", []))
+
+
+def _review_checks(
+    task: AgentTask, profile: MemoryAgentConfig, reviewers: Sequence[ReviewerProfile], query: frozenset[str]
+):
+    repository, requested = reviewer_scope(task, profile)
+    if not repository:
+        return
+    query = query - topic_terms(repository)
+    points = [
+        (r.actor, p)
+        for r in reviewers
+        if r.domain in task.memory.read_domains
+        and r.repository.casefold() == repository.casefold()
+        and (not requested or r.actor.casefold() in requested)
+        for p in r.preferences
+        if requested or p.pr_count >= 2
+    ]
+    docs = [
+        (
+            (" ".join(p.topics), 5.0),
+            (p.applies_to, 4.0),
+            (p.subject, 3.0),
+            (" ".join(ref.path for ref in p.sources), 2.0),
+            (p.body, 1.0),
+        )
+        for _, p in points
+    ]
+    # Take each requested reviewer's best match before any second choice.
+    ranked = []
+    for (actor, point), score in zip(points, bm25_scores(query, docs), strict=True):
+        if score > 0:
+            order = requested.index(actor.casefold()) if requested else 0
+            ranked.append((order, -score, actor, point))
+    counts: dict[str, int] = {}
+    rounds = []
+    for order, score, actor, point in sorted(ranked, key=lambda row: (*row[:3], row[3].id)):
+        nth = counts.get(actor, 0)
+        counts[actor] = nth + 1
+        rounds.append((nth, order, score, actor, point))
+    for _, _, _, actor, point in sorted(rounds, key=lambda row: row[:4]):
+        reason = ("requested_reviewer:" if requested else "reviewer:") + actor
+        block = json.dumps(
+            {"reviewer": actor, "prior_prs": point.pr_count, "when": point.applies_to, "check": point.body},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        yield MemoryContextEntry(point.id, point.revision, reason), block
+
+
 def build_memory_context(
-    task: AgentTask, batches: Sequence[KnowledgeBatch], profile: MemoryAgentConfig
+    task: AgentTask,
+    batches: Sequence[KnowledgeBatch],
+    profile: MemoryAgentConfig,
+    reviewers: Sequence[ReviewerProfile] = (),
 ) -> MemoryContext:
     """Rank only current, permitted evidence. Role preferences cannot create a match."""
     empty = MemoryContext("", (), (), 0)
@@ -110,6 +170,16 @@ def build_memory_context(
     # Portable estimate across backends. Always count the wrapper and JSON escaping.
     limit = min(MEMORY_CONTEXT_MAX_BYTES, 3 * profile.max_tokens)
     used = len((_PREFIX + _SUFFIX).encode())
+    review_limit = min(limit - used, 360 if task.kind == "github_reviewer.codenip" else 750)
+    for entry, block in _review_checks(task, profile, reviewers, query):
+        size = len(block.encode()) + (len(_SEPARATOR) if blocks else 0)
+        if size > review_limit or len(blocks) >= 3:
+            skipped.append(MemoryContextEntry(entry.id, entry.revision, "budget · " + entry.reason))
+            continue
+        blocks.append(block)
+        selected.append(entry)
+        review_limit -= size
+        used += size
     for _, _, point, reason in candidates:
         refs = sources.pop(" ".join(point.body.split()), None)
         if refs is None:

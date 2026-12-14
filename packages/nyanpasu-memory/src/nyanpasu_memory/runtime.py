@@ -36,6 +36,7 @@ from nyanpasu_memory.consolidation import (
     retained_account_chunks,
     source_chunks,
 )
+from nyanpasu_memory.reviewers import ReviewerInput, distill
 from nyanpasu_memory.store import (
     MemoryAccess,
     MemoryConflict,
@@ -55,7 +56,7 @@ if TYPE_CHECKING:
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from nyanpasu.control_tools import EmptyInput, ToolSpec
-from nyanpasu_memory.context import MemoryContext, build_memory_context
+from nyanpasu_memory.context import MemoryContext, build_memory_context, reviewer_scope
 from nyanpasu_memory.knowledge import KnowledgeOutput
 from nyanpasu_memory.search import search_excerpt
 
@@ -281,7 +282,50 @@ class MemoryPlugin:
                         source.context_key,
                         len(pending),
                     )
+            for job in await to_thread.run_sync(self._profile_jobs):
+                if job.context_key not in active and await to_thread.run_sync(self.host.store.record_task, job):
+                    self.host._schedule(job)
+                    scheduled.append(job)
             return scheduled
+
+    def _profile_jobs(self) -> list[AgentTask]:
+        """The participation index also receives events without a corresponding review task."""
+        language = self.host.config.memory.language
+        access = MemoryAccess(self.memory.list_domains())
+        jobs = []
+        for source in self.memory.reviewer_inputs(access):
+            if source.current(language):
+                continue
+            revision = source.revision(language)
+            # The same input can become current again after an edit or language change.
+            previous = source.previous.updated_at if source.previous else "initial"
+            identity = f"memory:reviewer:{revision}:{previous}"
+            if self.host.store.task_status(identity) == TaskStatus.FAILED:
+                identity += ":retry"
+            jobs.append(
+                self.host._admit(
+                    AgentTask(
+                        task_id=identity,
+                        kind="memory_reviewer",
+                        action=TaskAction.RUN,
+                        context_key=f"memory:reviewer:{source.key}",
+                        prompt="Update one reviewer profile from original feedback.",
+                        memory=MemoryAccess((source.domain,), source.domain),
+                        metadata={
+                            "reviewer_key": source.key,
+                            "repository": source.repository,
+                            "memory_input_digest": revision,
+                            "request": {"title": f"Review patterns · {source.repository} · {source.actor}"},
+                        },
+                    ),
+                    memory_job=True,
+                )
+            )
+        return jobs
+
+    def _reviewer(self, task: AgentTask) -> ReviewerInput | None:
+        sources = self.memory.reviewer_inputs(task.memory, task.metadata["repository"])
+        return next((s for s in sources if s.key == task.metadata["reviewer_key"]), None)
 
     async def rebuild_memory(self, source_task_id: str, *, fresh: bool = False) -> AgentTask:
         """Explicitly retry maintenance, preserving failed attempts and committed checkpoints."""
@@ -430,11 +474,21 @@ class MemoryPlugin:
             records = await provider(source, result.updated_at)
             points = [Participation(**record["participation"]) for record in records if "participation" in record]
             if points:
-                await to_thread.run_sync(self.memory.record_participation, source.memory, source.context_key, points)
+                await to_thread.run_sync(
+                    functools.partial(
+                        self.memory.record_participation,
+                        source.memory,
+                        source.context_key,
+                        points,
+                        author=source.metadata.get("pull_request_author", ""),
+                    )
+                )
             evidence.extend(records)
         return evidence_chunks(source.task_id, source.prompt, evidence)
 
     async def prepare_task(self, task: AgentTask) -> AgentTask:
+        if task.kind == "memory_reviewer":
+            return task
         source = await self._memory_source(task)
         if task.kind == "memory_extraction":
             checkpoint = await to_thread.run_sync(
@@ -474,6 +528,12 @@ class MemoryPlugin:
 
     async def receipt(self, task: AgentTask) -> dict[str, str] | None:
         digest = task.metadata["memory_input_digest"]
+        if task.kind == "memory_reviewer":
+            source = await to_thread.run_sync(self._reviewer, task)
+            language = self.host.config.memory.language
+            if not source or source.revision(language) != digest:
+                return {"status": "superseded"}
+            return {"reviewer_key": source.key, "revision": digest} if source.current(language) else None
         if task.kind == "memory_extraction":
             source = await self._memory_source(task)
             checkpoint = await to_thread.run_sync(
@@ -618,8 +678,35 @@ class MemoryPlugin:
             cursor = end
         return result, checkpoint
 
+    async def _run_profile(
+        self, task: AgentTask, backend: ExecutionBackend, cwd: Path, on_started: ExecutionStarted
+    ) -> RunResult:
+        source = await to_thread.run_sync(self._reviewer, task)
+        language = self.host.config.memory.language
+        if not source or source.revision(language) != task.metadata["memory_input_digest"]:
+            raise MemoryConflict("reviewer inputs changed before extraction")
+        last = None
+
+        async def generate(prompt, schema):
+            nonlocal last
+            last = await self._run_memory_turn(
+                task, backend, cwd=cwd, prompt=prompt, on_started=on_started, output_schema=schema
+            )
+            if not await to_thread.run_sync(self.host.store.task_is_active, task.task_id):
+                raise asyncio.CancelledError
+            return last.final_message
+
+        record = await distill(source, language, generate)
+        assert last is not None
+        await to_thread.run_sync(self.memory.publish_reviewer, task.memory, source, record)
+        return last.model_copy(
+            update={"final_message": json.dumps({"reviewer_key": source.key, "revision": source.revision(language)})}
+        )
+
     async def run_job(self, task: AgentTask, backend, cwd: Path, on_started):
         """Models propose bounded JSON; only service-owned code can commit it."""
+        if task.kind == "memory_reviewer":
+            return await self._run_profile(task, backend, cwd, on_started)
         assert task.execution is not None
         if task.kind == "memory_extraction":
             source = await self._memory_source(task)
@@ -785,6 +872,8 @@ class MemoryPlugin:
             return MemoryContext("", (), (), 0)
 
         def recall() -> MemoryContext:
-            return build_memory_context(task, self.memory.knowledge_batches(task.memory), profile)
+            repository, _ = reviewer_scope(task, profile)
+            reviewers = self.memory.reviewer_profiles(task.memory, repository) if repository else []
+            return build_memory_context(task, self.memory.knowledge_batches(task.memory), profile, reviewers)
 
         return await to_thread.run_sync(recall)
