@@ -144,5 +144,33 @@ def test_requested_recall_is_topical_scoped_and_fair(tmp_path):
     assert not recall("Lin").prompt
     assert recall("Ada", kind="github_reviewer.codenip").selected
     assert recall("Ada", max_tokens=25).bytes <= 75
+    profiles[:] = [
+        p.model_copy(
+            update={
+                "preferences": [
+                    check.model_copy(update={"body": "完整细节" * 18, "applies_to": "计价单位" * 9})
+                    for check in p.preferences
+                ]
+            }
+        )
+        for p in profiles
+    ]
+    crowded = recall("Ada", "Bob", "Carol")
+    assert [e.reason for e in crowded.selected] == [
+        "requested_reviewer:Ada",
+        "requested_reviewer:Bob",
+        "requested_reviewer:Carol",
+    ]
+    assert "完整细节" not in crowded.prompt and crowded.prompt.count('"when"') == 3
+    assert all(word in crowded.prompt for word in ["金额", "计价单位"])
+    assert "完整细节" in recall("Ada").prompt
+    compact = recall("Ada", "Bob", "Carol", kind="github_reviewer.codenip", max_tokens=300)
+    assert len(compact.selected) == 3 and '"when"' not in compact.prompt and compact.bytes <= 900
+    profiles.append(
+        profiles[0].model_copy(
+            update={"actor": "Dev", "preferences": [profiles[0].preferences[0].model_copy(update={"id": "dev"})]}
+        )
+    )
+    assert len(recall("Ada", "Bob", "Carol", "Dev").selected) == 4
     profiles[:] = [p.model_copy(update={"domain": "other"}) for p in profiles]
     assert not recall("Ada").prompt

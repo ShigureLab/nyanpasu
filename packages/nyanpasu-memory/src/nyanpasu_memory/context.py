@@ -63,7 +63,12 @@ def reviewer_scope(task: AgentTask, profile: MemoryAgentConfig) -> tuple[str, tu
 
 
 def _review_checks(
-    task: AgentTask, profile: MemoryAgentConfig, reviewers: Sequence[ReviewerProfile], topic: str, query: frozenset[str]
+    task: AgentTask,
+    profile: MemoryAgentConfig,
+    reviewers: Sequence[ReviewerProfile],
+    topic: str,
+    query: frozenset[str],
+    budget: int,
 ):
     repository, requested = reviewer_scope(task, profile)
     if not repository:
@@ -107,14 +112,24 @@ def _review_checks(
         nth = counts.get(actor, 0)
         counts[actor] = nth + 1
         rounds.append((nth, order, score, actor, point))
-    for _, _, _, actor, point in sorted(rounds, key=lambda row: row[:4]):
+    # A long first match must not crowd out other requested perspectives.
+    share = budget // max(1, len(counts)) - len(_SEPARATOR)
+    for nth, _, _, actor, point in sorted(rounds, key=lambda row: row[:4]):
         reason = ("requested_reviewer:" if requested else "reviewer:") + actor
-        block = json.dumps(
-            {"reviewer": actor, "prior_prs": point.pr_count, "when": point.applies_to, "check": point.body},
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
-        yield MemoryContextEntry(point.id, point.revision, reason), block
+        first_requested = bool(requested) and nth == 0
+        data = {"reviewer": actor, "prior_prs": point.pr_count, "when": point.applies_to, "check": point.body}
+        block = _encode(data)
+        if first_requested and len(block.encode()) > share:
+            data["check"] = point.subject
+            block = _encode(data)
+            if len(block.encode()) > share:
+                del data["when"]
+                block = _encode(data)
+        yield MemoryContextEntry(point.id, point.revision, reason), block, first_requested
+
+
+def _encode(data: dict) -> str:
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
 
 def build_memory_context(
@@ -180,9 +195,9 @@ def build_memory_context(
     limit = min(MEMORY_CONTEXT_MAX_BYTES, 3 * profile.max_tokens)
     used = len((_PREFIX + _SUFFIX).encode())
     review_limit = min(limit - used, 360 if task.kind == "github_reviewer.codenip" else 750)
-    for entry, block in _review_checks(task, profile, reviewers, topic, query):
+    for entry, block, first_requested in _review_checks(task, profile, reviewers, topic, query, review_limit):
         size = len(block.encode()) + (len(_SEPARATOR) if blocks else 0)
-        if size > review_limit or len(blocks) >= 3:
+        if size > review_limit or (len(blocks) >= 3 and not first_requested):
             skipped.append(MemoryContextEntry(entry.id, entry.revision, "budget · " + entry.reason))
             continue
         blocks.append(block)
@@ -194,7 +209,7 @@ def build_memory_context(
         if refs is None:
             skipped.append(MemoryContextEntry(point.id, point.revision, "duplicate"))
             continue
-        block = json.dumps({"body": point.body, "read": refs[:3]}, ensure_ascii=False, separators=(",", ":"))
+        block = _encode({"body": point.body, "read": refs[:3]})
         size = len(block.encode()) + (len(_SEPARATOR) if blocks else 0)
         if used + size > limit:
             skipped.append(MemoryContextEntry(point.id, point.revision, "budget"))
