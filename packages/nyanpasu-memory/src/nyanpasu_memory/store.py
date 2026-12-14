@@ -450,7 +450,7 @@ class MemoryService:
             return
         with self._locked(domain, write=True) as directory:
             if not (directory / "manifest.json").exists():
-                self._commit(directory, self._manifest(directory, domain))
+                self._atomic_write(directory / "manifest.json", _json(self._manifest(directory, domain)))
             repo = observations[0].repository.casefold()
             folder = directory / "participation" / hashlib.sha256(repo.encode()).hexdigest()
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -586,7 +586,9 @@ class MemoryService:
         for score, (item, context, _, topics) in hits:
             if score <= 0 or len(choices) >= limit:
                 break
-            choices.setdefault(item["actor"].casefold(), {**item, "context": context, "topics": topics})
+            choices.setdefault(
+                item["actor"].casefold(), {**item, "detail": item["detail"][:500], "context": context, "topics": topics}
+            )
         return list(choices.values())
 
     def knowledge_batches(self, access: MemoryAccess) -> list[KnowledgeBatch]:
