@@ -34,7 +34,7 @@ def review_participation(repo: str, category: str, item: dict, agent_login: str 
         or not author.get("login")
         or automated_contribution(author, body, agent_login)
         or not (body or state in {"approved", "changes_requested"})
-        or state == "pending"
+        or state in {"pending", "dismissed"}
         or not stamp
         or not item.get("html_url")
     ):
@@ -44,7 +44,7 @@ def review_participation(repo: str, category: str, item: dict, agent_login: str 
         "actor": author["login"],
         "role": state or category,
         "path": item.get("path") or "",
-        "detail": body[:500],
+        "detail": body[:4000],
         "observed_at": stamp,
         "url": item["html_url"],
     }

@@ -145,6 +145,8 @@ class PullRequestRef(GitHubModel):
     draft: bool
     base_sha: str = ""
     stack: PullRequestStackRef | None = None
+    author_login: str = ""
+    requested_reviewers: tuple[str, ...] = ()
 
     @property
     def key(self) -> str:
@@ -171,6 +173,12 @@ class PullRequestRef(GitHubModel):
             head_sha=str(data["head"]["sha"]),
             state=str(data.get("state", "open")).lower(),
             draft=bool(data.get("draft", False)),
+            author_login=(data.get("user") or {}).get("login") or "",
+            requested_reviewers=tuple(
+                user["login"]
+                for user in data.get("requested_reviewers") or []
+                if user.get("type", "User") == "User" and user.get("login")
+            ),
             stack=PullRequestStackRef(number=stack["number"], base_ref=stack["base"]["ref"]) if stack else None,
         )
 
@@ -181,6 +189,8 @@ class PullRequestRef(GitHubModel):
             "html_url": self.url,
             "state": self.state,
             "draft": self.draft,
+            "user": {"login": self.author_login},
+            "requested_reviewers": [{"login": name, "type": "User"} for name in self.requested_reviewers],
             "base": {"ref": self.base_ref, "sha": self.base_sha},
             "head": {"ref": self.head_ref, "sha": self.head_sha},
             "stack": {"number": self.stack.number, "base": {"ref": self.stack.base_ref}} if self.stack else None,

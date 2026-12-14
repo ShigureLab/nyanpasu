@@ -91,6 +91,7 @@ def review_trigger(event: ReviewEvent) -> ReviewTrigger:
         kind=str(context.get("trigger") or event.github_event),
         summary=str(context.get("trigger_summary") or ""),
         edit_notice=_edit_notice(event),
+        reviewer=str(context.get("requested_reviewer") or ""),
         actor=str(context.get("actor") or ""),
         comment_url=str(context.get("comment_url") or ""),
         body=str(item.get("body") or "") if isinstance(item, dict) else str(context.get("body_excerpt") or ""),
@@ -133,12 +134,22 @@ def build_review_prompt(
     has_session: bool = False,
     previous_task_head: str | None = None,
     review_delta: dict | None = None,
+    requested_reviewers: tuple[str, ...] = (),
 ) -> str:
     notices = [followup_notice(trigger) for trigger in triggers]
+    perspective = any(trigger.kind == "reviewer_perspective" for trigger in triggers)
+    focus = ""
+    if requested_reviewers:
+        focus = (
+            "Requested reviewers this turn: "
+            + ", ".join(requested_reviewers)
+            + ". Check the diff from their perspectives using only relevant supplied review history. "
+            "If absent, review normally. Never speak for them, attribute findings or infer approval."
+        )
     previous = review_delta["previous_source"]["head_sha"] if review_delta is not None else None
     resuming_review = has_session and previous is not None and previous_task_head == previous
     if resuming_review and previous == pr.head_sha and notices and all(notices):
-        return "\n".join(notices)
+        return "\n".join(filter(None, [*notices, focus]))
     continuing_delta = resuming_review and previous != pr.head_sha
     lines = []
     if not continuing_delta:
@@ -166,10 +177,18 @@ def build_review_prompt(
     for trigger, notice in zip(triggers, notices, strict=True):
         if notice:
             lines.append(notice)
+        elif trigger.kind == "reviewer_perspective":
+            continue
         elif continuing_delta and trigger.kind in {"pull_request_synchronize", "push_pull_request"}:
             continue
         elif trigger.kind not in lines:
             lines.append(trigger.kind)
+    if perspective:
+        lines.append(
+            "Re-examine the pinned PR diff for newly requested perspectives, even on an unchanged head. Keep unchanged results quiet."
+        )
+    if focus:
+        lines.append(focus)
     return "\n".join(lines) + "\n"
 
 

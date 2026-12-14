@@ -103,13 +103,15 @@ def test_pull_request_review_requested_for_agent_triggers_review() -> None:
     assert event.raw["nyanpasu"]["trigger"] == "review_requested"
 
 
-def test_pull_request_review_requested_for_someone_else_is_ignored() -> None:
+def test_pull_request_review_requested_for_someone_else() -> None:
     payload = pr_payload("review_requested")
     payload["requested_reviewer"] = {"login": "someone-else"}
 
     event = parse_github_event("pull_request", "delivery-1", payload, agent_login="review-bot")
 
-    assert event.action is ReviewAction.IGNORED
+    assert event.action is ReviewAction.REVIEW
+    assert event.raw["nyanpasu"]["trigger"] == "reviewer_perspective"
+    assert event.raw["nyanpasu"]["requested_reviewer"] == "someone-else"
 
 
 def test_issue_comment_mention_on_pr_triggers_review() -> None:

@@ -33,7 +33,7 @@ from nyanpasu_github_reviewer.codenip import (
     prepare_codenip,
 )
 from nyanpasu_github_reviewer.events import event_dedupe_key, parse_github_event
-from nyanpasu_github_reviewer.memory_evidence import fetch_review_feedback, review_participation
+from nyanpasu_github_reviewer.memory_evidence import automated_contribution, fetch_review_feedback, review_participation
 from nyanpasu_github_reviewer.models import (
     AttachmentAssets,
     GitHubReviewerConfig,
@@ -220,7 +220,7 @@ class GitHubReviewerPlugin:
             not memory.enabled
             or not memory.consolidate
             or not access.write_domain
-            or event.raw.get("action") not in {"created", "edited", "updated", "submitted"}
+            or event.raw.get("action") not in {"created", "edited", "updated", "submitted", "deleted", "dismissed"}
         ):
             return
         if event.github_event == "pull_request_review_comment":
@@ -229,10 +229,19 @@ class GitHubReviewerPlugin:
             key, category = "review", "review"
         else:
             return
-        point = review_participation(pr.repo, category, event.raw.get(key) or {}, self.config.github_login)
-        if point:
-            store = MemoryService(self.runtime.config.memory_dir)
-            await asyncio.to_thread(store.record_participation, access, f"github:{pr.key}", [Participation(**point)])
+        item = event.raw.get(key) or {}
+        action = event.raw["action"]
+        point = review_participation(pr.repo, category, item, self.config.github_login)
+        store = MemoryService(self.runtime.config.memory_dir)
+        if action in {"deleted", "dismissed"} or not point:
+            if action in {"deleted", "dismissed", "edited", "updated"} and item.get("html_url"):
+                await asyncio.to_thread(
+                    store.remove_participation, access, f"github:{pr.key}", pr.repo, item["html_url"]
+                )
+            return
+        await asyncio.to_thread(
+            store.record_participation, access, f"github:{pr.key}", [Participation(**point)], author=pr.author_login
+        )
 
     async def dispatch_event(self, event: ReviewEvent, *, wait_for_review: bool = False) -> dict[str, Any]:
         assert self.runtime is not None
@@ -264,6 +273,11 @@ class GitHubReviewerPlugin:
             return event, "eligibility_unavailable"
         if skipped:
             return event, "skip_review_label"
+        trigger = review_trigger(event)
+        if trigger.kind == "reviewer_perspective" and trigger.reviewer.casefold() not in {
+            login.casefold() for login in live.requested_reviewers
+        }:
+            return event, "review_request_withdrawn"
         if self._is_base_refresh(event, live):
             return event, "base_refresh"
         return event.model_copy(update={"pr": live, "after_sha": event.after_sha or live.head_sha}), None
@@ -482,7 +496,13 @@ class GitHubReviewerPlugin:
                     assert root.workspace is not None
                     query = diff_query(root.workspace.local_path, inventory, files, start)
                     prepared = prepared.model_copy(
-                        update={"inputs": {**prepared.inputs, "memory_query": request.prompt + "\n" + query}}
+                        update={
+                            "inputs": {
+                                **prepared.inputs,
+                                "memory_query": request.prompt + "\n" + query,
+                                "reviewer_scope": root.metadata.get("reviewer_scope"),
+                            }
+                        }
                     )
             if assignment["path_encoding"] == "percent":
                 instructions += (
@@ -786,17 +806,38 @@ class GitHubReviewerPlugin:
         assert self.runtime is not None
         queued_pr = PullRequestRef.model_validate(task.metadata["pull_request"])
         pr = _fetch_pr(self.config, queued_pr.repo, queued_pr.number)
+        active = {
+            name.casefold(): name
+            for name in pr.requested_reviewers
+            if name.casefold() != pr.author_login.casefold()
+            and not automated_contribution({"login": name}, "", self.config.github_login)
+        }
         triggers = tuple(
-            ReviewTrigger.model_validate(trigger)
+            trigger
             for item in (task, *coalesced)
-            for trigger in item.metadata["triggers"]
+            for raw in item.metadata["triggers"]
+            if (trigger := ReviewTrigger.model_validate(raw)).kind != "reviewer_perspective"
+            or trigger.reviewer.casefold() in active
+        )
+        requested = tuple(
+            dict.fromkeys(
+                [
+                    *(active[t.reviewer.casefold()] for t in triggers if t.kind == "reviewer_perspective"),
+                    *active.values(),
+                ]
+            )
         )
         metadata: dict[str, Any] = {
             **task.metadata,
             "pull_request": pr.model_dump(mode="json"),
+            "pull_request_author": pr.author_login,
             "triggers": [item.model_dump(mode="json") for item in triggers],
             "memory_query": "\n".join([pr.head_ref, *(trigger.body for trigger in triggers)]),
         }
+        if not triggers:
+            return task.model_copy(
+                update={"action": TaskAction.IGNORED, "prompt": "Review request withdrawn.", "metadata": metadata}
+            )
         if pr.state != "open" or pr.draft or not self._repo_allows_base_branch(pr):
             return task.model_copy(
                 update={
@@ -834,6 +875,7 @@ class GitHubReviewerPlugin:
                 }
             )
         metadata.pop("ci_snapshot", None)
+        metadata["reviewer_scope"] = {"repository": pr.repo, "requested": list(requested)}
         inventory = build_inventory(
             self.runtime.config, task.model_copy(update={"workspace": workspace, "metadata": metadata})
         )
@@ -859,6 +901,8 @@ class GitHubReviewerPlugin:
                         and any("projection" in row for group in interfaces.values() for row in group.values())
                     )
                     review_delta = build_review_delta(workspace.local_path, inventory, dashboard["data"])
+        if any(t.kind == "reviewer_perspective" for t in triggers):
+            review_delta = None
         start = review_delta["previous_source"]["head_sha"] if review_delta else inventory["merge_base_sha"]
         if start == inventory["head_sha"]:
             start = inventory["merge_base_sha"]
@@ -876,6 +920,7 @@ class GitHubReviewerPlugin:
             pr,
             "{{NYANPASU_WORKTREE}}",
             triggers=triggers,
+            requested_reviewers=requested,
             has_session=bool(context and context.thread_id),
             previous_task_head=context.revision if context else None,
             review_delta=review_delta,

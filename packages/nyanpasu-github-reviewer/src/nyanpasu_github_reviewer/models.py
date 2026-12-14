@@ -38,6 +38,7 @@ class ReviewTrigger(GitHubReviewerModel):
     kind: str
     summary: str = ""
     edit_notice: str = ""
+    reviewer: str = ""
     actor: str = ""
     comment_url: str = ""
     body: str = Field(default="", validation_alias=AliasChoices("body", "body_excerpt"))

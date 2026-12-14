@@ -931,6 +931,9 @@ def test_event_from_pr_timeline_item_parses_review_requests(reviewer) -> None:
         assert event.raw["nyanpasu"]["trigger"] == "review_requested"
         assert event.raw["nyanpasu"]["actor"] == "maintainer"
         assert event.raw["nyanpasu"]["source"] == "pr_timeline_poll"
+    elif reviewer == "someone-else":
+        assert event.action is ReviewAction.REVIEW
+        assert event.raw["nyanpasu"]["trigger"] == "reviewer_perspective"
     else:
         assert event.action is ReviewAction.IGNORED
 

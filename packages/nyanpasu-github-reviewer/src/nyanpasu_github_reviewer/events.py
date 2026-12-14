@@ -5,6 +5,7 @@ import json
 import re
 from typing import Any
 
+from nyanpasu_github_reviewer.memory_evidence import automated_contribution
 from nyanpasu_github_reviewer.models import PullRequestRef, ReviewAction, ReviewEvent
 
 
@@ -73,12 +74,17 @@ def _comment_context(payload: dict[str, Any], *, trigger: str, summary: str) -> 
     )
 
 
-def _requested_reviewer_matches(payload: dict[str, Any], agent_login: str | None) -> bool:
-    reviewer = payload.get("requested_reviewer")
-    if not isinstance(reviewer, dict) or not agent_login:
-        return False
+def requested_login(reviewer: Any, agent_login: str | None) -> str:
+    if not isinstance(reviewer, dict):
+        return ""
     login = reviewer.get("login")
-    return isinstance(login, str) and login.casefold() == agent_login.casefold()
+    if not isinstance(login, str) or not login:
+        return ""
+    if login.casefold() == (agent_login or "").casefold():
+        return login
+    if reviewer.get("type", "User") != "User" or automated_contribution(reviewer, "", agent_login):
+        return ""
+    return login
 
 
 def _comment_author(payload: dict[str, Any]) -> str:
@@ -134,12 +140,16 @@ def parse_github_event(
                 after_sha=None,
                 raw=payload,
             )
-        if action_name == "review_requested" and _requested_reviewer_matches(payload, agent_login) and not pr.draft:
-            reviewer = payload.get("requested_reviewer")
-            reviewer_login = reviewer.get("login") if isinstance(reviewer, dict) else agent_login
+        if (
+            action_name == "review_requested"
+            and not pr.draft
+            and (reviewer_login := requested_login(payload.get("requested_reviewer"), agent_login))
+        ):
+            direct = reviewer_login.casefold() == (agent_login or "").casefold()
             raw = _with_nyanpasu_context(
                 payload,
-                trigger="review_requested",
+                trigger="review_requested" if direct else "reviewer_perspective",
+                requested_reviewer=reviewer_login,
                 trigger_summary=f"`{reviewer_login}` was explicitly requested as a reviewer.",
                 actor=str(payload.get("sender", {}).get("login", ""))
                 if isinstance(payload.get("sender"), dict)

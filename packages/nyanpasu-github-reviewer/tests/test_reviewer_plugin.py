@@ -614,3 +614,40 @@ def test_explicit_review_requests_on_same_head_remain_admissible(tmp_path, monke
     for _ in range(2):
         task = plugin.event_to_task(manual_review_event("ExampleOrg/ExampleRepo", 123))
         assert store.record_task(_admit(plugin, task))
+
+
+def test_requested_perspective_rechecks_active_users_and_reopens_same_head(tmp_path, monkeypatch):
+    plugin = _plugin(tmp_path)
+    raw = _pr_payload("review_requested", "head-b") | {"requested_reviewer": {"login": "ada"}}
+    event = parse_github_event("pull_request", "new-perspective", raw, agent_login="review-bot")
+    task = _admit(plugin, plugin.event_to_task(event))
+    assert not task.steer_key
+    module = importlib.import_module("nyanpasu_github_reviewer.plugin")
+    _stub_github(
+        monkeypatch,
+        labels=[],
+        user={"login": "author"},
+        requested_reviewers=[
+            {"login": "Lin"},
+            {"login": "Ada"},
+            {"login": "review-bot"},
+            {"login": "author"},
+            {"login": "ci", "type": "Bot"},
+        ],
+    )
+    assert plugin._check_admission(event)[1] is None
+    monkeypatch.setattr(module, "read_review_dashboard", lambda *args: {"data": {}})
+    monkeypatch.setattr(
+        module, "build_review_delta", lambda *args: {"previous_source": {"head_sha": "head-b"}, "open_findings": []}
+    )
+    prepared = plugin._prepare_review(task, (), None)
+    assert prepared.metadata["reviewer_scope"]["requested"] == ["Ada", "Lin"]
+    assert prepared.metadata["pull_request_author"] == "author"
+    assert "Ada, Lin" in prepared.prompt and "unchanged head" in prepared.prompt
+    assert "Never speak for them" in prepared.prompt and "This range was reviewed" not in prepared.prompt
+    assert prepared.metadata["review_from_sha"] == "base-a"
+    _stub_github(monkeypatch, labels=[], requested_reviewers=[{"login": "Lin"}])
+    assert plugin._check_admission(event)[1] == "review_request_withdrawn"
+    assert plugin._prepare_review(task, (), None).action is TaskAction.IGNORED
+    mixed = plugin._prepare_review(task, (_task(plugin, "synchronize", "head-b"),), None)
+    assert mixed.action is TaskAction.RUN and "Lin" in mixed.prompt and "Ada" not in mixed.prompt
