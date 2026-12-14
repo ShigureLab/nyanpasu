@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -62,12 +63,16 @@ def reviewer_scope(task: AgentTask, profile: MemoryAgentConfig) -> tuple[str, tu
 
 
 def _review_checks(
-    task: AgentTask, profile: MemoryAgentConfig, reviewers: Sequence[ReviewerProfile], query: frozenset[str]
+    task: AgentTask, profile: MemoryAgentConfig, reviewers: Sequence[ReviewerProfile], topic: str, query: frozenset[str]
 ):
     repository, requested = reviewer_scope(task, profile)
     if not repository:
         return
+    # Match whole tags and exact paths first. BM25 also expands snake_case
+    # identifiers, so two unrelated symbols could otherwise match on "id".
     query = query - topic_terms(repository)
+    paths = set(topic.splitlines())
+    tags = (set(re.findall(r"\w+", topic.casefold())) | set(topic.casefold().split())) - topic_terms(repository)
     points = [
         (r.actor, p)
         for r in reviewers
@@ -75,7 +80,11 @@ def _review_checks(
         and r.repository.casefold() == repository.casefold()
         and (not requested or r.actor.casefold() in requested)
         for p in r.preferences
-        if requested or p.pr_count >= 2
+        if (requested or p.pr_count >= 2)
+        and (
+            any(tag.casefold().lstrip("-") in tags for tag in p.topics)
+            or any(ref.path and ref.path in paths for ref in p.sources)
+        )
     ]
     docs = [
         (
@@ -90,9 +99,8 @@ def _review_checks(
     # Take each requested reviewer's best match before any second choice.
     ranked = []
     for (actor, point), score in zip(points, bm25_scores(query, docs), strict=True):
-        if score > 0:
-            order = requested.index(actor.casefold()) if requested else 0
-            ranked.append((order, -score, actor, point))
+        order = requested.index(actor.casefold()) if requested else 0
+        ranked.append((order, -score, actor, point))
     counts: dict[str, int] = {}
     rounds = []
     for order, score, actor, point in sorted(ranked, key=lambda row: (*row[:3], row[3].id)):
@@ -121,7 +129,8 @@ def build_memory_context(
         return empty
     allowed = audiences(task, profile)
     topic = task.metadata.get("memory_query", task.prompt)
-    query = topic_terms(topic if isinstance(topic, str) else task.prompt) - topic_terms(task.context_key)
+    topic = topic if isinstance(topic, str) else task.prompt
+    query = topic_terms(topic) - topic_terms(task.context_key)
     related = task.metadata.get("memory_related_contexts", [])
     focus = set(tokenize(profile.focus))
     latest: dict[tuple[str, str], int] = {}
@@ -171,7 +180,7 @@ def build_memory_context(
     limit = min(MEMORY_CONTEXT_MAX_BYTES, 3 * profile.max_tokens)
     used = len((_PREFIX + _SUFFIX).encode())
     review_limit = min(limit - used, 360 if task.kind == "github_reviewer.codenip" else 750)
-    for entry, block in _review_checks(task, profile, reviewers, query):
+    for entry, block in _review_checks(task, profile, reviewers, topic, query):
         size = len(block.encode()) + (len(_SEPARATOR) if blocks else 0)
         if size > review_limit or len(blocks) >= 3:
             skipped.append(MemoryContextEntry(entry.id, entry.revision, "budget · " + entry.reason))

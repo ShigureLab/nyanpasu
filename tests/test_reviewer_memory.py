@@ -121,7 +121,7 @@ def test_requested_recall_is_topical_scoped_and_fair(tmp_path):
         memory.publish_reviewer(PUBLIC, source, source.record("zh-CN", proposal))
     profiles = memory.reviewer_profiles(PUBLIC)
 
-    def recall(*names, repo="org/repo", query="ledger", kind="github_reviewer.review", **options):
+    def recall(*names, repo="org/repo", query="cents", kind="github_reviewer.review", **options):
         scope = {"reviewer_scope": {"repository": repo, "requested": names}}
         request = task(query, kind, **scope, inputs=scope)
         return build_memory_context(request, [], MemoryAgentConfig(**options), profiles)
@@ -136,6 +136,9 @@ def test_requested_recall_is_topical_scoped_and_fair(tmp_path):
     assert '"prior_prs":1' in hit.prompt and "check cents" not in hit.prompt
     assert not recall("Ada", repo="other/repo").prompt
     assert not recall("Ada", query="ui").prompt
+    assert not recall("Ada", query="ledger\nother/cents_total.py\nwith_cents").prompt
+    assert recall("Ada", query="src/ledger.py").prompt
+    assert recall("Ada", query="CENTS").prompt
     assert not recall("Ada", read=("project",)).prompt
     assert not recall("Ada", kind="github_reviewer.codenip-rule").prompt
     assert not recall("Lin").prompt
