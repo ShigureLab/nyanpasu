@@ -16,6 +16,7 @@ DEFAULT_HOME = Path("~/.nyanpasu")
 CONFIG_FILE_NAME = "config.toml"
 CODEX_COMMAND = ("codex",)
 CLAUDE_COMMAND = ("claude", "--permission-prompts", "none", "--system-prompt-snapshot", "off")
+AGY_COMMAND = ("agy",)
 
 
 class EnvCommand(BaseModel):
@@ -142,11 +143,24 @@ class ClaudeBackendConfig(BaseModel):
         return {"command": CLAUDE_COMMAND, **value} if isinstance(value, dict) else value
 
 
-BackendConfig = Annotated[CodexBackendConfig | ClaudeBackendConfig, Field(discriminator="driver")]
+class AgyBackendConfig(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+
+    driver: Literal["agy"] = "agy"
+    process: ProcessConfig = Field(default_factory=lambda: ProcessConfig(command=AGY_COMMAND))
+    defaults: ModelSettings = Field(default_factory=ModelSettings)
+
+    @field_validator("process", mode="before")
+    @classmethod
+    def _process_defaults(cls, value: Any) -> Any:
+        return {"command": AGY_COMMAND, **value} if isinstance(value, dict) else value
+
+
+BackendConfig = Annotated[CodexBackendConfig | ClaudeBackendConfig | AgyBackendConfig, Field(discriminator="driver")]
 
 
 def default_backends() -> dict[str, BackendConfig]:
-    return {"codex": CodexBackendConfig(), "claude": ClaudeBackendConfig()}
+    return {"codex": CodexBackendConfig(), "claude": ClaudeBackendConfig(), "agy": AgyBackendConfig()}
 
 
 class TaskLimits(BaseModel):

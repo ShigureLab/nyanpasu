@@ -65,15 +65,15 @@ COMMON_ENV = frozenset(
         "no_proxy",
     }
 )
-BACKEND_ENV = {
-    "codex": {"CODEX_HOME", "CODEX_NETWORK_ALLOW_LOCAL_BINDING", "CODEX_NETWORK_PROXY_ACTIVE"},
-    "claude-code": {"CLAUDE_CONFIG_DIR"},
-}
+HOME_KEY = {"codex": "CODEX_HOME", "claude-code": "CLAUDE_CONFIG_DIR", "agy": "HOME"}
 
 
 def process_env(config: ProcessConfig, *, cwd: Path, backend: str, only: set[str] | None = None) -> dict[str, str]:
     inherited = dict(os.environ)
-    allowed = COMMON_ENV | BACKEND_ENV[backend] | set(config.pass_env)
+    home_key = HOME_KEY[backend]
+    allowed = COMMON_ENV | {home_key} | set(config.pass_env)
+    if backend == "codex":
+        allowed |= {"CODEX_NETWORK_ALLOW_LOCAL_BINDING", "CODEX_NETWORK_PROXY_ACTIVE"}
     if only is not None:
         allowed &= only
     env = {key: value for key in allowed if (value := inherited.get(key))}
@@ -81,9 +81,8 @@ def process_env(config: ProcessConfig, *, cwd: Path, backend: str, only: set[str
         if only is None or key in only:
             env[key] = resolve_env_value(source, name=f"{backend}.env.{key}", cwd=cwd, env=inherited)
     # The CLI runs in task worktrees; history readers must use the same home.
-    for key in ("CODEX_HOME", "CLAUDE_CONFIG_DIR"):
-        if key in env:
-            env[key] = str(Path(env[key]).expanduser().resolve())
+    if home_key in env:
+        env[home_key] = str(Path(env[home_key]).expanduser().resolve())
     return {
         key: value
         for key, value in env.items()
@@ -97,3 +96,7 @@ def codex_home(env: Mapping[str, str]) -> Path:
 
 def claude_projects(env: Mapping[str, str]) -> Path:
     return Path(env.get("CLAUDE_CONFIG_DIR", str(Path(env.get("HOME", str(Path.home()))) / ".claude"))) / "projects"
+
+
+def agy_home(env: Mapping[str, str]) -> Path:
+    return Path(env.get("HOME") or Path.home()) / ".gemini" / "antigravity-cli"

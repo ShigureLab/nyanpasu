@@ -1,7 +1,7 @@
 [project]
 name = "nyanpasu"
 version = "0.1.0"
-description = "A plugin-oriented agent service for Codex and Claude Code."
+description = "A plugin-oriented agent service for Codex, Claude Code, and Google Antigravity CLI."
 readme = "README.md"
 requires-python = ">=3.11.4"
 dependencies = [

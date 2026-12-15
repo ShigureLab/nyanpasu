@@ -41,6 +41,18 @@ allowed_tools = ["Read", "Grep", "Glob", "Bash(gh *)", "Bash(git diff *)"]
 # Optional Claude-native generation and auto-review fallback chain.
 # fallback_models = [{ model = "sonnet", reasoning = "medium" }, "haiku"]
 
+# Antigravity CLI uses the service account's $HOME/.gemini and native permissions.
+[backends.agy]
+driver = "agy"
+
+[backends.agy.process]
+command = ["agy"]
+# pass_env = ["GEMINI_API_KEY", "NYANPASU_GITHUB_TOKEN"]
+
+[backends.agy.defaults]
+# model = "your-model-from-agy-models"
+# reasoning = "high"
+
 [tasks.defaults.execution]
 backend = "codex"
 

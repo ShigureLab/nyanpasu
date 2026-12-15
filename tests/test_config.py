@@ -372,6 +372,7 @@ def test_compact_target_rejects_missing_and_ambiguous_fields(value):
     [
         ("codex", "codex", ("codex",)),
         ("review", "claude-code", ("claude", "--permission-prompts", "none", "--system-prompt-snapshot", "off")),
+        ("google", "agy", ("agy",)),
     ],
 )
 def test_partial_process_configuration_preserves_driver_command_defaults(tmp_path, monkeypatch, name, driver, command):

@@ -808,6 +808,63 @@ test.describe('model usage with a Chinese browser locale', () => {
   });
 });
 
+test('runtime keeps account quota separate from task usage', async ({ page }) => {
+  await page.route('**/api/runtime', async (route) => {
+    const runtime = await (await route.fetch()).json();
+    runtime.backends.google = { ...runtime.backends.codex, driver: 'agy' };
+    await route.fulfill({ json: runtime });
+  });
+  let checks = 0;
+  await page.route('**/api/agy-quota', (route) => {
+    checks++;
+    return route.fulfill({
+      json: [
+        {
+          backends: ['google', 'review'],
+          checked_at: 1789344200,
+          groups: [
+            {
+              name: 'Gemini Models',
+              buckets: [
+                {
+                  window: 'weekly',
+                  remaining_fraction: 0.9989,
+                  reset_time: '2026-12-22T09:50:22Z',
+                },
+                { window: '5h', remaining_fraction: 0, reset_time: null },
+              ],
+            },
+            {
+              name: 'Claude and GPT models',
+              buckets: [{ window: '5h', remaining_fraction: 1, reset_time: null }],
+            },
+          ],
+        },
+        { backends: ['other'], checked_at: 1789344200, groups: null },
+      ],
+    });
+  });
+  await page.goto('/dashboard?view=runtime');
+  const panel = page.getByRole('region', { name: 'Antigravity quota' });
+  await expect(panel).toContainText('google · review');
+  await expect(panel).toContainText('99.89%');
+  await expect(panel.getByLabel('Gemini Models 5h remaining')).toHaveAttribute('value', '0');
+  await expect(panel.getByLabel('Claude and GPT models 5h remaining')).toHaveAttribute(
+    'value',
+    '1',
+  );
+  await expect(panel.locator('.quota-group time')).toHaveAttribute(
+    'datetime',
+    '2026-12-22T09:50:22.000Z',
+  );
+  await expect(panel).toContainText('Quota unavailable');
+  await page.getByRole('button', { name: '7d' }).click();
+  await expect(panel).toContainText('99.89%');
+  expect(checks).toBe(1);
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
 test('runtime shows all backend process resources and refreshes sampled CPU', async ({ page }) => {
   let sampled = false;
   await page.route('**/api/runtime', async (route) => {

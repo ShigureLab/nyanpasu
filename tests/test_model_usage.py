@@ -248,5 +248,10 @@ def test_estimated_api_cost_uses_provider_rates_and_openai_prompt_size():
     assert estimate_api_cost("openai", "gpt-6.3-astra", usage) == pytest.approx(0.242)
     assert estimate_api_cost("openai", "gpt-6.3-astra", long_prompt) == pytest.approx(0.464016)
     assert estimate_api_cost("deepseek", "deepseek-flash", usage) == pytest.approx(0.00636)
+    assert estimate_api_cost("agy", "gemini-4-carbon-medium", long_prompt) == pytest.approx(0.120004)
+    assert estimate_api_cost("agy", "gemini-4-hydrogen-xhigh", usage) == pytest.approx(0.045)
+    assert estimate_api_cost("agy", "gemini-4-neon", usage) == pytest.approx(0.09)
+    assert estimate_api_cost("agy", "gemini-pro-orchestrator-neon", usage) is None
+    assert estimate_api_cost("agy", "gemini-4-neon-preview", usage) is None
     assert estimate_api_cost("proxy", "gpt-6.2-sol", usage) is None
     assert estimate_api_cost("openai", "unknown-model", usage) is None

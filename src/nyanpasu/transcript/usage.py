@@ -13,9 +13,10 @@ from typing import TYPE_CHECKING, Any
 import anyio.to_thread as to_thread
 from anyio import Lock
 
-from nyanpasu.environment import claude_projects, codex_home, process_env
+from nyanpasu.environment import HOME_KEY, agy_home, claude_projects, codex_home, process_env
 from nyanpasu.redaction import redact
 from nyanpasu.safe_files import open_regular_file
+from nyanpasu.transcript.agy import transcript_path as agy_transcript_path
 from nyanpasu.transcript.codex import open_rollout, zstd
 from nyanpasu.transcript.history import session_key
 from nyanpasu.transcript.models import (
@@ -42,6 +43,7 @@ if TYPE_CHECKING:
 DAY = 86_400
 CODEX_USAGE = re.compile(rb'"type"\s*:\s*"(session_meta|turn_context|task_started|token_usage_record|token_count)"')
 CLAUDE_USAGE = re.compile(rb'"type"\s*:\s*"assistant"')
+AGY_USAGE = re.compile(rb'"type"\s*:\s*"(PLANNER_RESPONSE|CHECKPOINT)"')
 CODEX_TOKEN_FIELDS = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens")
 
 
@@ -78,8 +80,8 @@ def records(lines: Iterable[bytes], marker: re.Pattern[bytes]) -> Iterator[dict[
                 yield record
 
 
-def call_time(record: dict) -> float:
-    timestamp = record.get("timestamp")
+def call_time(record: dict, key: str = "timestamp") -> float:
+    timestamp = record.get(key)
     if not isinstance(timestamp, str):
         raise ValueError("Usage record has no timestamp")
     parsed = datetime.fromisoformat(timestamp)
@@ -177,6 +179,18 @@ def claude_calls(lines: Iterable[bytes], thread_id: str) -> Iterable[Call]:
     return calls.values()
 
 
+def agy_calls(lines: Iterable[bytes]) -> Iterator[Call]:
+    # Per-step usage excludes cache reads from input and includes thinking in output.
+    for record in records(lines, AGY_USAGE):
+        if record.get("type") not in {"PLANNER_RESPONSE", "CHECKPOINT"}:
+            continue
+        read = number(record, "cache_read_tokens")
+        tokens = token_use(number(record, "input_tokens") + read, read, 0, number(record, "output_tokens"))
+        if tokens.input_tokens or tokens.output_tokens:
+            model = record.get("model")
+            yield Call(call_time(record, "created_at"), model if isinstance(model, str) else None, tokens, "agy")
+
+
 def add_cost(totals: ModelUsageCost, addition: ModelUsageCost) -> None:
     totals.calls += addition.calls
     if addition.cost_usd is not None:
@@ -257,24 +271,28 @@ class UsageWindow:
         )
 
 
+def native_paths(root: Path, driver: str, sessions: dict[str, BoundSession]) -> Iterator[tuple[str, Path]]:
+    if driver == "agy":
+        for thread_id in sessions:
+            try:
+                path = agy_transcript_path(thread_id)
+            except ValueError:
+                continue
+            yield thread_id, root / path
+    elif driver == "claude-code":
+        for path in (root / "projects").glob("*/*.jsonl"):
+            yield path.stem, path
+    else:
+        for directory in ("sessions", "archived_sessions"):
+            for path in (root / directory).rglob("rollout-*.jsonl*"):
+                name = path.name.removesuffix(".zst")
+                if name.endswith(".jsonl"):
+                    yield name.removesuffix(".jsonl")[-36:], path
+
+
 def native_logs(root: Path, driver: str, sessions: dict[str, BoundSession]) -> dict[str, tuple[Path, stat_result]]:
     logs: dict[str, tuple[Path, stat_result]] = {}
-    if driver == "codex":
-        paths = (
-            path
-            for directory in ("sessions", "archived_sessions")
-            for path in (root / directory).rglob("rollout-*.jsonl*")
-        )
-    else:
-        paths = (root / "projects").glob("*/*.jsonl")
-    for path in paths:
-        if driver == "codex":
-            name = path.name.removesuffix(".zst")
-            if not name.endswith(".jsonl"):
-                continue
-            thread_id = name.removesuffix(".jsonl")[-36:]
-        else:
-            thread_id = path.stem
+    for thread_id, path in native_paths(root, driver, sessions):
         if thread_id not in sessions:
             continue
         try:
@@ -342,7 +360,12 @@ class ModelUsageReader:
         total, latest, recent = ModelUsageTotals(), 0.0, []
         opener = open_rollout(path, root) if driver == "codex" else open_regular_file(root, path.relative_to(root))
         with opener as stream:
-            calls = codex_calls(stream, thread_id) if driver == "codex" else claude_calls(stream, thread_id)
+            if driver == "codex":
+                calls = codex_calls(stream, thread_id)
+            elif driver == "agy":
+                calls = agy_calls(stream)
+            else:
+                calls = claude_calls(stream, thread_id)
             for call in calls:
                 if (estimate := estimate_api_cost(call.provider, call.model, call.tokens)) is not None:
                     call = replace(
@@ -367,11 +390,16 @@ class ModelUsageReader:
             driver = configured.driver
             try:
                 # Only resolve configuration used to locate the native session files.
-                home_key = "CODEX_HOME" if driver == "codex" else "CLAUDE_CONFIG_DIR"
                 env = process_env(
-                    configured.process, cwd=self.config.state_dir, backend=driver, only={"HOME", home_key}
+                    configured.process, cwd=self.config.state_dir, backend=driver, only={"HOME", HOME_KEY[driver]}
                 )
-                root = (codex_home(env) if driver == "codex" else claude_projects(env).parent).resolve()
+                if driver == "codex":
+                    root = codex_home(env)
+                elif driver == "agy":
+                    root = agy_home(env)
+                else:
+                    root = claude_projects(env).parent
+                root = root.resolve()
             except (OSError, RuntimeError, ValueError):
                 unavailable += len(sessions)
                 continue

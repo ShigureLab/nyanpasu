@@ -34,10 +34,23 @@ DEEPSEEK_PRICES = {
     "deepseek-flash": TokenPrice(input=0.3, cached_input=0.006, cache_write=0.3, output=1.2),
     "deepseek-v4-pro": TokenPrice(input=1.32, cached_input=0.044, cache_write=1.32, output=3.96),
 }
-TOKEN_PRICES = {"openai": OPENAI_PRICES, "deepseek": DEEPSEEK_PRICES}
+
+# Gemini Standard API equivalents for Antigravity. Implicit cache writes are included in input.
+# https://aistudio.google.com/docs/pricing
+GEMINI_PRICES = {
+    "gemini-4-carbon": TokenPrice(input=4, cached_input=0.20, cache_write=4, output=20),
+    "gemini-4-neon": TokenPrice(input=3, cached_input=0.15, cache_write=3, output=15),
+    "gemini-4-hydrogen": TokenPrice(input=1.5, cached_input=0.075, cache_write=1.5, output=7.5),
+}
+TOKEN_PRICES = {"openai": OPENAI_PRICES, "deepseek": DEEPSEEK_PRICES, "agy": GEMINI_PRICES}
 
 
 def estimate_api_cost(provider: str | None, model: str | None, usage: ModelUsageTotals) -> float | None:
+    if provider == "agy" and model:
+        # Native transcripts append the selected thinking level to the model ID.
+        base, _, effort = model.rpartition("-")
+        if effort in {"low", "medium", "high", "xhigh"}:
+            model = base
     prices = TOKEN_PRICES.get(provider) if provider is not None else None
     price = prices.get(model) if prices is not None and model is not None else None
     if price is None:

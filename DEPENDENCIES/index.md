@@ -17,6 +17,7 @@ Package versions and complete transitive dependencies remain authoritative in [p
 | [Codex CLI](codex.md)                                         | Choose one backend                                | Agent execution through Codex                                |
 | [bubblewrap](bubblewrap.md)                                   | Required for the Codex Linux/WSL2 sandbox         | Codex native sandbox execution                               |
 | [Claude Code](claude-code.md)                                 | Choose one backend                                | Agent execution through Claude Code                          |
+| [Antigravity CLI (`agy`)](agy.md)                             | Choose one backend                                | Agent execution through Google Antigravity                   |
 | [GitHub CLI (`gh`)](github-cli.md)                            | Required for either GitHub plugin                 | GitHub authentication and API operations                     |
 | [gh-llm](gh-llm.md)                                           | Required by the current reviewer workflow         | PR context, review locations, threads, and review submission |
 | [gh-slate](gh-slate.md)                                       | Required by the current reviewer workflow         | The `nyanpasu-review` GitHub dashboard comment               |
@@ -67,7 +68,7 @@ A source checkout needs a Dashboard build before serving `/dashboard`. A distrib
 ## Installation order
 
 1. Install [uv](uv.md), [Python](python.md), and [Git](git.md), then install the [Nyanpasu workspace](nyanpasu.md).
-2. Install and authenticate each configured [Codex](codex.md) or [Claude Code](claude-code.md) backend, including its platform-specific prerequisites.
+2. Install and authenticate each configured [Codex](codex.md), [Claude Code](claude-code.md), or [Antigravity](agy.md) backend, including its platform-specific prerequisites.
 3. Install [Node.js](nodejs.md) if building the Dashboard or using npm/npx installers. For the Dashboard, also install [pnpm](pnpm.md) and [build the frontend](frontend.md).
 4. For GitHub review, install [gh](github-cli.md), [gh-llm](gh-llm.md), [gh-slate](gh-slate.md), and both required [reviewer skills](#agent-skills).
 5. Create the service configuration from [examples/config.toml](../examples/config.toml), replacing placeholder paths and identities. Follow [configuration](../README.md#configuration) and [runtime configuration](../README.md#runtime-configuration) for credentials, backend selection, and enabled plugins, then [start the service](../README.md#run).

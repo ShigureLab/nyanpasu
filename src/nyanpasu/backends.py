@@ -5,9 +5,11 @@ from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from nyanpasu.agy import AgyBackend
 from nyanpasu.claude import ClaudeBackend
 from nyanpasu.codex import CodexAppServerBackend, EmptyThreadMissingRollout
 from nyanpasu.resources import ProcessResources
+from nyanpasu.transcript.agy import AgyHistorySource
 from nyanpasu.transcript.claude import ClaudeHistorySource
 from nyanpasu.transcript.codex import CodexHistorySource
 
@@ -41,8 +43,11 @@ class Backends:
             codex = CodexAppServerBackend(self.config, name)
             native_home = codex.native_home
             return Backend(codex, CodexHistorySource(codex, native_home=native_home, root=native_home))
-        claude = ClaudeBackend(self.config, name)
-        return Backend(claude, ClaudeHistorySource(claude.env))
+        if configured.driver == "claude-code":
+            claude = ClaudeBackend(self.config, name)
+            return Backend(claude, ClaudeHistorySource(claude.env))
+        agy = AgyBackend(self.config, name)
+        return Backend(agy, AgyHistorySource(agy.env))
 
     def get(self, name: str) -> Backend:
         if name not in self._instances:

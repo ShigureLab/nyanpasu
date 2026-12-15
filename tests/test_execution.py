@@ -41,7 +41,7 @@ def capture_stderr(tmp_path: Path, monkeypatch):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("credential", ["ghp_" + "a" * 36, "sk-" + "b" * 36, "Bearer " + "c" * 36])
+@pytest.mark.parametrize("credential", ["ghp_" + "a" * 36, "sk-" + "b" * 36, "Bearer " + "c" * 36, "ya29." + "d" * 36])
 @pytest.mark.parametrize("ending", [b"\n", b""])
 async def test_stderr_redacts_credentials_split_across_reads(capture_stderr, credential, ending):
     payload = ("请求失败: " + credential).encode() + ending
@@ -83,6 +83,27 @@ async def test_stderr_preserves_individual_log_lines_and_decodes_unfinished_utf8
     }
     assert [entry["message"] for entry in diagnostics[1:]] == ["next", "last �"]
     assert tail.endswith("\nnext\nlast �")
+
+
+@pytest.mark.anyio
+async def test_runner_flushes_large_input_while_reading_output(tmp_path):
+    script = """
+import json, sys
+print(json.dumps({"progress": "x" * 512000}), flush=True)
+print(json.dumps({"size": len(sys.stdin.read())}))
+"""
+    received = AsyncMock()
+    code, _ = await JsonProcessRunner().run(
+        [sys.executable, "-c", script],
+        cwd=tmp_path,
+        env=dict(os.environ),
+        input_text="y" * 512000,
+        timeout=5,
+        received=received,
+    )
+    assert code == 0
+    assert received.await_count == 2
+    received.assert_awaited_with({"size": 512000})
 
 
 @pytest.mark.anyio

@@ -49,7 +49,7 @@ class ExecutionTarget(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     backend: str
-    driver: Literal["codex", "claude-code"]
+    driver: Literal["codex", "claude-code", "agy"]
     model: str | None = None
     reasoning: str | None = None
     turn_timeout_seconds: int = Field(gt=0)

@@ -1,6 +1,6 @@
 # Codex CLI
 
-Required when a task selects a configured backend whose driver is `codex`. [Claude Code](claude-code.md) is the other supported backend; installing both is optional.
+Required when a task selects a configured backend whose driver is `codex`.
 
 ## Prerequisites and installation
 

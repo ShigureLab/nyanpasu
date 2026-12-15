@@ -19,19 +19,19 @@ See the [dependency index](DEPENDENCIES/index.md) for required and optional tool
 - Terminal subtasks archive their backend sessions and remove their workspaces promptly, retaining task records, frozen results, and copied artifacts. Waiting and interrupted subtasks retain their workspaces for recovery; startup retries unfinished cleanup.
 - Optional event snapshots for plugins that explicitly need per-event isolation.
 - Persistent task, thread, and context state.
-- Pluggable execution backends: Codex and Claude Code.
+- Tasks can run on Codex, Claude Code, or [Google Antigravity CLI](DEPENDENCIES/agy.md) (`agy`).
 - Plugin lifecycle hooks, HTTP router registration, and post-process hooks.
 - Runtime safety defaults: automatic permission review for both Codex (`approvals_reviewer = "auto_review"`) and Claude Code (`permission_mode = "auto"`). Codex also defaults to `sandbox = "workspace-write"` and `approval_policy = "on-request"`.
 
 Anything domain-specific belongs in a plugin. GitHub event parsing, polling, `gh-llm` prompts, review submission, and PR creation live under `packages/`. Reusable GitHub primitives live in `packages/nyanpasu-github`; the core package remains GitHub-agnostic.
 
-When a context closes, the runtime calls each backend's session cleanup hook for all its native sessions, including earlier sessions from backend switches, before removing its workspace. Codex uses its native archive RPC and Dashboard history remains readable afterward; Claude Code has no archive RPC, so its hook is a no-op. Each one-shot memory session is archived as soon as its model call returns, before the next evidence chunk or summary retry starts. A failed memory job also cleans up any remaining sessions; an interrupted call retains its session for recovery. Ordinary completed turns keep their session available for the next task in the same context.
+When a context closes, the runtime calls each backend's session cleanup hook for all its native sessions, including earlier sessions from backend switches, before removing its workspace. Codex uses its native archive RPC and Dashboard history remains readable afterward; Claude Code and Antigravity retain their local conversations without an archive operation. Each one-shot memory session is archived as soon as its model call returns, before the next evidence chunk or summary retry starts. A failed memory job also cleans up any remaining sessions; an interrupted call retains its session for recovery. Ordinary completed turns keep their session available for the next task in the same context.
 
 ## Configuration
 
 Nyanpasu reads `$NYANPASU_HOME/config.toml`, with `NYANPASU_HOME` defaulting to `~/.nyanpasu`. State, logs, managed workspaces, and Nyanpasu memory live below the same directory; native CLI data stays in the service account’s native home. `state_dir` is not a TOML option.
 
-Backends have names and separate process settings, model defaults, and adapter options. Tasks select a backend independently, so Codex and Claude can run in the same service. Plugin activation lives under `plugins.enabled`, with plugin configuration under `plugins.settings.<id>`.
+Backends have names and separate process settings, model defaults, and adapter options. Tasks select a backend independently, so different drivers can run in the same service. Plugin activation lives under `plugins.enabled`, with plugin configuration under `plugins.settings.<id>`.
 
 ```toml
 [backends.codex]
@@ -50,6 +50,9 @@ pass_env = ["ANTHROPIC_API_KEY", "NYANPASU_GITHUB_TOKEN"]
 [backends.claude.defaults]
 model = "your-review-model"
 reasoning = "medium"
+
+[backends.agy]
+driver = "agy"
 
 [tasks.defaults.execution]
 backend = "codex"
@@ -103,6 +106,7 @@ Before marking a task failed, Codex `serverOverloaded` errors receive up to five
 ```bash
 uv run nyanpasu explain-target --kind github_reviewer.review
 uv run nyanpasu run-task task.json --target codex/your-model:high
+uv run nyanpasu run-task task.json --target agy
 ```
 
 The Runtime page shows configured backends, task-kind routing, and the source of each selected field. Configured intent is not proof of the model actually used after provider fallback. Claude's optional `backends.<name>.options.fallback_models` accepts up to three model names or `{ model = "your-backup-model", reasoning = "medium" }` entries; omitted fallback reasoning inherits the task's setting.
@@ -111,7 +115,7 @@ The Runtime page shows configured backends, task-kind routing, and the source of
 
 Workers use the service account's native `HOME`, configuration, credentials, skills, plugins, and caches. `backends.<name>.process.env` can set `CODEX_HOME` or `CLAUDE_CONFIG_DIR` when the CLI uses a custom configuration directory. Nyanpasu does not copy configuration or create per-context homes. Sessions retain separate thread IDs, managed workspaces, and Nyanpasu memory audiences.
 
-Both native automatic memory systems are disabled for Nyanpasu workers, and Codex threads are marked as excluded from native memory generation; normal interactive CLI settings remain unchanged. Service administrative environment variables are filtered from workers. Backend processes run directly with the service user's filesystem access and the native CLI's configured permissions.
+Nyanpasu disables native automatic memory for Codex and Claude Code workers. Codex threads are marked as excluded from native memory generation; normal interactive CLI settings remain unchanged. Service administrative environment variables are filtered from workers. Backend processes run directly with the service user's filesystem access and the native CLI's configured permissions.
 
 When upgrading from separate context homes, stop the service and merge their native session histories into the selected CLI directories before restarting. Preserve Codex rollout files and its SQLite thread/history records together, including compressed rollouts. Remove the obsolete `backends.<name>.home` configuration blocks. State schema 4 removes the old session-to-home index; it does not migrate native CLI files.
 
@@ -245,9 +249,11 @@ Each backend owns its native conversation history. Nyanpasu stores scheduling me
 
 The session list shows root sessions by default; enable **Show subtask sessions** to include children. Each session has **Conversation**, **Prompts**, **Session details**, and **Sub tasks** tabs. Switching tabs preserves reading position, search input, and expanded task groups; the selected tab can be bookmarked. Subtask cards use consistent colors for independent design, module review, and test audit, with text labels and separate status indicators. They include nested children, waiting relationships, result summaries, and downloadable evidence. Open a child conversation and use **Back to parent session** to return to your reading position.
 
-**Prompts** shows recorded system and developer instructions, their byte counts, full text, and links into the conversation. Codex instructions come directly from its native rollout; Nyanpasu does not copy them into its database. For Claude Code, Nyanpasu records the instructions it actually adds for each new turn in the existing task-turn metadata. These injections include configured documents, task-control instructions, and automatic memory, but exclude the CLI's built-in system prompt. Earlier turns without a receipt are not reconstructed from current configuration. Instructions share the transcript's search, content downloads, export, and credential redaction.
+**Prompts** shows recorded system and developer instructions, their byte counts, full text, and links into the conversation. Codex instructions come directly from its native rollout; Nyanpasu does not copy them into its database. Antigravity accepts a single user message, so Nyanpasu marks the task instructions at the start of each request and displays them separately using the native transcript. For Claude Code, Nyanpasu records the instructions it actually adds for each new turn in the existing task-turn metadata. These injections include configured documents, task-control instructions, and automatic memory, but exclude the CLI's built-in system prompt. Earlier turns without a receipt are not reconstructed from current configuration. Instructions share the transcript's search, content downloads, export, and credential redaction.
 
 **Runtime** shows each backend's CPU usage, RAM (RSS), and process count, including child processes across concurrent instances and history readers. Expand **Backend processes** for each instance's PID and resource usage. CPU is sampled between refreshes, with 100% representing one core; the first observation shows **Sampling…**. RSS is summed across processes and can count shared memory more than once. These are snapshots of currently running processes.
+
+For [Antigravity](DEPENDENCIES/agy.md#account-quota-and-estimated-cost), **Runtime** shows account-wide quota by model group, separate from token counts and estimated API costs for Nyanpasu tasks.
 
 The dashboard frontend is built with Vite+ and managed with pnpm. Use the pnpm
 version pinned in `package.json`. During development, use:

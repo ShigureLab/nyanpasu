@@ -1,0 +1,282 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock, call
+
+import pytest
+
+from nyanpasu.agent import AgentService
+from nyanpasu.agy import AgyBackend, AgyClient
+from nyanpasu.backends import Backends
+from nyanpasu.config import NyanpasuConfig
+from nyanpasu.models import AgentTask, TaskAction
+from nyanpasu.targets import ExecutionOverride
+from nyanpasu.transcript.agy import AgyHistorySource
+from nyanpasu.transcript.queries import TranscriptReader
+from nyanpasu.transcript.usage import ModelUsageReader
+
+SESSION = "5fcc583c-8b4d-4034-9372-2e1f44e56ad6"
+OTHER = "096b9ea7-76a3-4e42-aba6-1fcef01ac06c"
+SECRET = "AIza" + "z" * 35
+
+
+def transcript(home, session=SESSION):
+    return home / ".gemini/antigravity-cli/brain" / session / ".system_generated/logs/transcript_full.jsonl"
+
+
+@pytest.mark.anyio
+async def test_named_backend_runs_and_resumes_native_conversation_after_restart(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "provided")
+    monkeypatch.setenv("NYANPASU__SERVER__TOKEN", "admin")
+    config = NyanpasuConfig.model_validate(
+        {
+            "state_dir": tmp_path / "state",
+            "backends": {
+                "google": {
+                    "driver": "agy",
+                    "process": {
+                        "command": [
+                            sys.executable,
+                            str(Path(__file__).with_name("agy_server.py")),
+                            SESSION,
+                            "--sandbox",
+                        ],
+                        "env": {"HOME": str(tmp_path)},
+                        "pass_env": ["GEMINI_API_KEY", "NYANPASU__SERVER__TOKEN"],
+                    },
+                    "defaults": {"model": "local"},
+                },
+            },
+            "tasks": {"defaults": {"execution": "google:high", "limits": {"turn_timeout_seconds": 25}}},
+            "memory": {"enabled": False},
+        }
+    )
+    turn_ids = []
+    for n in range(2):
+        agent = AgentService(config)
+        try:
+            task = AgentTask(
+                task_id=f"task{n}",
+                action=TaskAction.RUN,
+                context_key="same",
+                developer_instructions=f"role {n}",
+                prompt=f"work\n第 {n} 轮",
+            )
+            answer = await agent.run_now(task)
+            assert (answer.backend, answer.thread_id, answer.final_message) == ("google", SESSION, "done")
+            assert answer.turn_id and answer.turn_id not in turn_ids
+            turn_ids.append(answer.turn_id)
+            assert [row["turn_id"] for row in agent.store.task_turns(task.task_id)] == [answer.turn_id]
+        finally:
+            await agent.shutdown()
+
+    backends = Backends(config)
+    await backends.archive_sessions({("google", SESSION): True})
+    reader = TranscriptReader(config.db_path, backends.source)
+    detail = await reader.session("google:" + SESSION)
+    assert detail["runtime"]["model"] == "gemini-4-neon-high" and detail["runtime"]["backend"] == "google"
+    snapshot = await reader.snapshot("google:" + SESSION)
+    assert [turn["id"] for turn in snapshot.turns] == turn_ids
+    assert [e.task_id for e in snapshot.entries] == ["task0"] * 3 + ["task1"] * 3
+    assert [e.kind for e in snapshot.entries] == ["instructions", "input", "message"] * 2
+    for n in range(2):
+        assert snapshot.entries[3 * n].blocks[0].preview.startswith(f"role {n}")
+        assert snapshot.entries[3 * n + 1].blocks[0].preview == f"work\n第 {n} 轮"
+
+    usage = await ModelUsageReader(config, reader).read()
+    assert usage.unavailable_sessions == 0
+    totals = usage.periods.all_time
+    assert (totals.calls, totals.input_tokens, totals.cached_input_tokens, totals.output_tokens) == (2, 90, 10, 6)
+    assert usage.periods.last_24h.by_model[0].model == "gemini-4-neon-high"
+    assert totals.priced_calls == 2 and totals.cost_usd == pytest.approx(0.0003315)
+
+
+@pytest.mark.anyio
+async def test_schema_retries_bind_all_native_turns_and_use_structured_result(tmp_path):
+    script = tmp_path / "fake.py"
+    script.write_text("""
+import json, sys
+assert json.loads(sys.argv[sys.argv.index("--json-schema")+1]) == {"type":"object"}
+assert "--model" not in sys.argv and "--effort" not in sys.argv
+assert json.loads(sys.stdin.read()) == {"event":"user","message":{"content":"hello"}}
+session = sys.argv[1]
+print(json.dumps({"event":"init","conversation_id":session}))
+for index in (0, 0, 2):
+    print(json.dumps({"event":"step_update","step_update":{"conversation_id":session,"step_type":"user_input","step_index":index}}))
+print(json.dumps({"event":"result","result":{"conversation_id":session,"status":"SUCCESS","response":"prose","structured_output":{"ok":True}}}))
+""")
+    config = NyanpasuConfig.model_validate(
+        {
+            "state_dir": tmp_path,
+            "backends": {"agy": {"driver": "agy", "process": {"command": [sys.executable, str(script), SESSION]}}},
+            "tasks": {"defaults": {"execution": "agy"}},
+        }
+    )
+    started = AsyncMock()
+    async with Backends(config).turn("agy") as backend:
+        result = await backend.run_turn(
+            cwd=tmp_path,
+            prompt="hello",
+            thread_id=None,
+            execution=config.resolve_execution(),
+            on_started=started,
+            output_schema={"type": "object"},
+        )
+    assert started.await_args_list == [call(SESSION, None), call(SESSION, "0"), call(SESSION, "2")]
+    assert result.turn_id == "2" and json.loads(result.final_message) == {"ok": True}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("event", "code", "error"),
+    [
+        (None, 1, "without a result"),
+        ({"status": "ERROR", "conversation_id": "", "error": f"sign in {SECRET}"}, 1, r"sign in \[REDACTED\]"),
+        ({"status": "WAITING", "response": "partial"}, 0, "WAITING"),
+        ({"status": "SUCCESS", "response": "partial"}, 3, "exit 3"),
+        ({"status": "SUCCESS", "conversation_id": OTHER}, 0, "different conversation"),
+        ({"status": "SUCCESS", "response": "{}"}, 0, "missing its structured output"),
+    ],
+)
+async def test_invalid_terminal_results_do_not_complete_a_task(tmp_path, monkeypatch, event, code, error):
+    async def respond(*args, received, **kwargs):
+        if event and event["status"] != "ERROR":
+            await received({"event": "init", "conversation_id": SESSION})
+            await received(
+                {
+                    "event": "step_update",
+                    "step_update": {"conversation_id": SESSION, "step_index": 0, "step_type": "user_input"},
+                }
+            )
+        if event:
+            await received({"event": "result", "result": {"conversation_id": SESSION, **event}})
+        return code, ""
+
+    config = NyanpasuConfig(state_dir=tmp_path)
+    backend = AgyBackend(config)
+    monkeypatch.setattr("nyanpasu.agy.JsonProcessRunner.run", respond)
+    with pytest.raises(RuntimeError, match=error) as failure:
+        await backend.run_turn(
+            cwd=tmp_path,
+            prompt="work",
+            thread_id=None,
+            execution=config.resolve_execution(override=ExecutionOverride(backend="agy")),
+            output_schema={"type": "object"},
+        )
+    assert SECRET not in str(failure.value)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("reply", "error"),
+    [
+        ({"error": {"code": -32002, "message": f"bad key {SECRET}"}}, r"bad key \[REDACTED\]"),
+        ({"result": {"stopReason": "max_tokens"}}, "max_tokens"),
+        ({"result": {"stopReason": "cancelled"}}, "cancelled"),
+        (None, "closed before answering"),
+    ],
+)
+async def test_acp_partial_message_is_not_a_success(reply, error):
+    async def events():
+        update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "partial"}}
+        yield {"method": "session/update", "params": {"sessionId": SESSION, "update": update}}
+        if reply:
+            yield {"id": 1, **reply}
+
+    client = AgyClient(Mock(drain=AsyncMock()), events())
+    with pytest.raises(RuntimeError, match=error) as failure:
+        await client.prompt(SESSION, "work")
+    assert SECRET not in str(failure.value)
+
+
+@pytest.mark.anyio
+async def test_acp_cancel_targets_the_active_session():
+    waiting = asyncio.Event()
+
+    async def events():
+        waiting.set()
+        await asyncio.Future()
+        yield {}
+
+    writer = Mock(drain=AsyncMock())
+    task = asyncio.create_task(AgyClient(writer, events()).prompt(SESSION, "work"))
+    await asyncio.wait_for(waiting.wait(), 2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert json.loads(writer.write.call_args.args[0]) == {
+        "jsonrpc": "2.0",
+        "method": "session/cancel",
+        "params": {"sessionId": SESSION},
+    }
+
+
+@pytest.mark.anyio
+async def test_resume_never_binds_another_conversation(tmp_path, monkeypatch):
+    config = NyanpasuConfig(state_dir=tmp_path)
+    request = AsyncMock(side_effect=[{"protocolVersion": 1}, {"sessionId": OTHER}])
+    monkeypatch.setattr("nyanpasu.agy.AgyClient.request", request)
+
+    async def interact(*args, exchange, **kwargs):
+        await exchange(AsyncMock(), AsyncMock())
+
+    monkeypatch.setattr("nyanpasu.agy.JsonProcessRunner.interact", interact)
+    started = AsyncMock()
+    with pytest.raises(RuntimeError, match="resumed a different conversation"):
+        await AgyBackend(config).run_turn(
+            cwd=tmp_path,
+            prompt="continue",
+            thread_id=SESSION,
+            execution=config.resolve_execution(override=ExecutionOverride(backend="agy")),
+            on_started=started,
+        )
+    started.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_transcript_pairs_calls_redacts_and_ignores_incomplete_tail(tmp_path):
+    log = transcript(tmp_path)
+    log.parent.mkdir(parents=True)
+    steps = [
+        {"type": "USER_INPUT", "content": "request"},
+        {
+            "type": "PLANNER_RESPONSE",
+            "thinking": "plan",
+            "tool_calls": [
+                {"name": "run_command", "args": {"CommandLine": "pwd"}},
+                {"name": "read_file", "args": {"Path": "foo"}},
+            ],
+        },
+        {"type": "GENERIC", "content": "/repo", "status": "DONE"},
+        {"type": "GENERIC", "error": SECRET, "status": "ERROR"},
+        {"type": "PLANNER_RESPONSE", "content": "done"},
+        {"type": "USER_INPUT", "content": "next"},
+        {"type": "SYSTEM_MESSAGE", "content": "Server restarted"},
+        {"type": "ERROR_MESSAGE", "status": "DONE", "error": "API error (attempt 1)"},
+        {"type": "PLANNER_RESPONSE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "ls"}}]},
+    ]
+    log.write_text("".join(json.dumps({"step_index": i, **s}) + "\n" for i, s in enumerate(steps)) + '{"step_index":')
+    source = AgyHistorySource({"HOME": str(tmp_path)})
+    session = await source.read_session(SESSION)
+    assert [t.id for t in session.turns] == ["0", "5"]
+    assert SECRET not in session.model_dump_json()
+    first, second = session.turns
+    assert [i.presentation.kind for i in first.items] == ["input", "reasoning", "tool", "tool", "message"]
+    assert first.items[2].presentation.command == "pwd"
+    assert first.items[2].presentation.blocks[-1].text == "/repo"
+    assert first.items[3].redacted and first.items[3].presentation.state == "failed"
+    assert [(i.presentation.kind, i.presentation.state) for i in second.items[1:]] == [
+        ("runtime", "recorded"),
+        ("runtime", "failed"),
+        ("tool", "running"),
+    ]
+    other = transcript(tmp_path, OTHER)
+    other.parent.mkdir(parents=True)
+    other.symlink_to(log)
+    with pytest.raises(OSError):
+        await source.read_session(OTHER)
+    with pytest.raises(ValueError):
+        await source.read_session("../outside")

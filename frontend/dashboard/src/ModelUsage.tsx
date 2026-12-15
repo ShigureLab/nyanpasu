@@ -303,8 +303,8 @@ export function ModelUsage({ live, refresh }: { live: boolean; refresh: number }
             />
             <p>Agents are grouped by recorded task kind. Input includes cache reads and writes.</p>
             <p>
-              USD estimates use OpenAI Standard and DeepSeek peak API token rates. * indicates
-              partial coverage.
+              USD estimates use OpenAI Standard, Gemini Standard and DeepSeek peak API token rates.
+              They exclude subscription charges. * indicates partial coverage.
             </p>
           </details>
           <footer className="runtime-usage-footer">

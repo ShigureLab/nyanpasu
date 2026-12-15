@@ -3,7 +3,7 @@ from __future__ import annotations
 from nyanpasu_memory.knowledge import Knowledge
 from nyanpasu_memory.reviewers import ReviewerProfile
 from nyanpasu_memory.store import MemorySource
-from pydantic import BaseModel, ConfigDict, Field, computed_field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, computed_field
 
 from nyanpasu.targets import ExecutionTarget
 
@@ -378,6 +378,23 @@ class MemoryInjectionPage(ContractModel):
     has_more: bool
 
 
+class QuotaBucket(ContractModel):
+    window: str = Field(min_length=1)
+    remaining_fraction: float = Field(strict=True, ge=0, le=1)
+    reset_time: AwareDatetime | None = None
+
+
+class QuotaGroup(ContractModel):
+    name: str = Field(min_length=1)
+    buckets: list[QuotaBucket] = Field(min_length=1)
+
+
+class AgyQuota(ContractModel):
+    backends: list[str]
+    checked_at: float
+    groups: list[QuotaGroup] | None
+
+
 class ModelUsageCost(ContractModel):
     calls: int = 0
     cost_usd: float | None = None
@@ -459,3 +476,4 @@ class TranscriptContract(ContractModel):
     reviewers: ReviewerPage
     reviewer_uses: ReviewerUses
     model_usage: ModelUsageSnapshot
+    agy_quota: list[AgyQuota]

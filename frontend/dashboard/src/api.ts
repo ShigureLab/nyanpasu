@@ -10,10 +10,12 @@ export interface Page<T> {
 export function backendLabel(backend: string): string {
   return (
     (
-      { codex: 'Codex', claude: 'Claude Code', 'claude-code': 'Claude Code' } as Record<
-        string,
-        string
-      >
+      {
+        codex: 'Codex',
+        claude: 'Claude Code',
+        'claude-code': 'Claude Code',
+        agy: 'Antigravity CLI',
+      } as Record<string, string>
     )[backend] ?? backend
   );
 }

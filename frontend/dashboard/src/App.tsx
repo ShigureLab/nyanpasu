@@ -17,6 +17,7 @@ import { useSessions } from './useSessions';
 import { ExecutionDetails, ExecutionSummary } from './Execution';
 import { MemoryView } from './Memory';
 import { ModelUsage } from './ModelUsage';
+import { AgyQuotaPanel } from './AgyQuota';
 
 interface Overview {
   service: string;
@@ -740,6 +741,10 @@ function RuntimeView({ live, refresh }: { live: boolean; refresh: number }) {
         </dl>
       )}
       <ModelUsage live={live} refresh={refresh} />
+      {data.data &&
+        Object.values(data.data.backends).some((backend) => backend.driver === 'agy') && (
+          <AgyQuotaPanel live={live} refresh={refresh} />
+        )}
       {data.data && (
         <>
           <section className="runtime-section" aria-labelledby="runtime-backends-heading">

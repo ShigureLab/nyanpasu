@@ -6,7 +6,7 @@ import json
 import os
 import signal
 from collections import deque
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any, Protocol
 
 import psutil
@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from nyanpasu.targets import ExecutionTarget
 
 ExecutionStarted = Callable[[str, str | None], Awaitable[None]]
+JsonExchange = Callable[[asyncio.StreamWriter, AsyncIterator[dict[str, Any]]], Awaitable[None]]
 
 
 class ExecutionBackend(Protocol):
@@ -66,6 +67,25 @@ class JsonProcessRunner:
         timeout: float,
         received: Callable[[dict[str, Any]], Awaitable[None]],
     ) -> tuple[int, str]:
+        async def exchange(writer: asyncio.StreamWriter, events: AsyncIterator[dict]) -> None:
+            # close() flushes the queued input while we consume the CLI's output.
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                writer.write(input_text.encode("utf-8"))
+            writer.close()
+            async for event in events:
+                await received(event)
+
+        return await self.interact(argv, cwd=cwd, env=env, timeout=timeout, exchange=exchange)
+
+    async def interact(
+        self,
+        argv: list[str],
+        *,
+        cwd: Path,
+        env: Mapping[str, str],
+        timeout: float,
+        exchange: JsonExchange,
+    ) -> tuple[int, str]:
         proc: asyncio.subprocess.Process | None = None
 
         def started(process: asyncio.subprocess.Process) -> None:
@@ -73,19 +93,13 @@ class JsonProcessRunner:
             proc = process
             self._processes.add(process)
 
-        async def receive(event: dict) -> None:
-            if event.get("type", "").startswith("nyanpasu."):
-                self.diagnostics.append(diagnostic(str(redact(event))))
-            await received(event)
-
         task = asyncio.create_task(
             run_json_process(
                 argv,
                 cwd=cwd,
                 env=env,
-                input_text=input_text,
                 timeout=timeout,
-                received=receive,
+                exchange=exchange,
                 diagnostic=lambda text: self.diagnostics.append(diagnostic(text[-8192:])),
                 started=started,
             )
@@ -158,9 +172,8 @@ async def run_json_process(
     *,
     cwd: Path,
     env: Mapping[str, str],
-    input_text: str,
     timeout: float,
-    received: Callable[[dict[str, Any]], Awaitable[None]],
+    exchange: JsonExchange,
     diagnostic: Callable[[str], None],
     started: Callable[[asyncio.subprocess.Process], None] | None = None,
 ) -> tuple[int, str]:
@@ -176,10 +189,12 @@ async def run_json_process(
     )
     stderr_tail = ""
 
-    async def read_stdout() -> None:
+    async def read_stdout():
         assert proc.stdout is not None
         async for event in json_lines(proc.stdout):
-            await received(event)
+            if event.get("type", "").startswith("nyanpasu."):
+                diagnostic(str(redact(event)))
+            yield event
 
     async def read_stderr() -> None:
         assert proc.stderr is not None
@@ -214,18 +229,24 @@ async def run_json_process(
     async def communicate() -> None:
         assert proc.stdin is not None
         async with asyncio.TaskGroup() as tasks:
-            tasks.create_task(read_stdout())
             tasks.create_task(read_stderr())
-            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
-                proc.stdin.write(input_text.encode("utf-8"))
-                await proc.stdin.drain()
+            events = read_stdout()
+            await exchange(proc.stdin, events)
             proc.stdin.close()
+            # An interactive peer can still emit notifications while shutting down.
+            async for _ in events:
+                pass
             await proc.wait()
 
     try:
         if started is not None:
             started(proc)
-        await asyncio.wait_for(communicate(), timeout)
+        try:
+            await asyncio.wait_for(communicate(), timeout)
+        except ExceptionGroup as error:
+            if len(error.exceptions) == 1:
+                raise error.exceptions[0] from None
+            raise
         assert proc.returncode is not None
         return proc.returncode, stderr_tail.strip()
     finally:
