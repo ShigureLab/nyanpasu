@@ -8,17 +8,19 @@ Acknowledge a new review, request or substantive human feedback once with a fitt
 
 ## Write to the author
 
-Attach findings to changed lines from `review-start` at the reviewed head. Start with one badge and a short action title on the same line, e.g. `<picture>…</picture> **P2 · <action>**`. Copy the full picture from the bundled `review.md.j2` with its matching severity, themes, PNG fallback, alt text and dimensions. Leave a blank line before the explanation.
+Attach findings to changed lines from `review-start` at the reviewed head. Start with one badge and a short title on the same line, e.g. `<picture>…</picture> **P2 · <title>**`. Copy the full picture from the bundled `review.md.j2` with its matching severity, themes, PNG fallback, alt text and dimensions. Leave a blank line before the explanation.
+
+In the title, name what breaks, what a test would miss, or what an optional edit saves. Open with a concrete case and its outcome. Keep the conditions that matter. Use short sentences to explain the step a teammate might miss.
 
 - P1 / High blocks merging due to a serious defect such as data loss or a broken build.
 - P2 / Medium covers a concrete edge case, test gap or maintenance problem.
 - P3 / Low covers an optional improvement or clarification with a present use.
 
-Explain the trigger and its effect on the caller. A GitHub `suggestion` must replace the exact attached range, including every line of a multiline edit. Otherwise describe the change. Mark simplifications nonblocking with `kind: simplification` and P2/P3. For verified Codenip advice prefix the title everywhere with the rule ID in brackets, e.g. `[REF001]`. Cite public evidence only.
+A GitHub `suggestion` must replace the exact attached range, including every line of a multiline edit. Otherwise describe the change. For simplifications, use P2/P3 and tell the author the edit is optional. Set `kind: simplification` only in dashboard data. For verified Codenip advice prefix the title everywhere with the rule ID in brackets, e.g. `[REF001]`. Cite public evidence only.
 
 Use REQUEST_CHANGES only when enabled and an unresolved or partially resolved P1 warrants it. Attach each new blocker inline where possible. Explain a changed blocker in its existing thread. Use COMMENT for other concerns or a requested status, APPROVE only after completing the required coverage with no outstanding concerns. Optional checks, CI status and PR hygiene alone never justify blocking.
 
-Keep the final body to the conclusion, a short factual summary and the dashboard permalink. Leave the issue list on the dashboard. For a finding that cannot attach to the diff, include it here with the same heading and `非行级：<reason>`. Separate multiple findings into bullets. Suggest concrete wording for title or description issues. Keep status text free of badges, submission codes and internal IDs. End the review with this turn's exact disclosure footer. Preserve the Nyanpasu link in comment footers too.
+Keep the final body to the conclusion, a short factual summary and the dashboard permalink. Leave the issue list on the dashboard. For a finding that cannot attach to the diff, include it here with the same heading and `非行级：<reason>`. Separate multiple findings into bullets. Suggest concrete wording for title or description issues. Keep status text free of badges, submission codes and internal IDs. End the review and each comment with this turn's exact disclosure footer, including the Nyanpasu link.
 
 ## Confirm delivery
 
