@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 from nyanpasu_memory.context import build_memory_context
-from nyanpasu_memory.reviewers import ProposedPattern, ReviewerDraft, distill
+from nyanpasu_memory.reviewers import ProposedPattern, Retirement, ReviewerDraft, ReviewerUpdate, distill
 from nyanpasu_memory.store import MemoryConflict, MemoryService, Participation
 
 from nyanpasu.config import MemoryAgentConfig
@@ -29,14 +29,18 @@ def feedback(n=1, actor="Ada", **updates):
     return replace(point, **updates)
 
 
-def draft(*ids):
+def draft(*ids, subject="金额"):
     return ReviewerDraft(
         items=[
             ProposedPattern(
-                subject="金额", applies_to="ledger 按分计价", body="检查舍入。", topics=["cents"], evidence=list(ids)
+                subject=subject, applies_to="ledger 按分计价", body="检查舍入。", topics=["cents"], evidence=list(ids)
             )
         ]
     )
+
+
+def update(*ids, subject="金额"):
+    return ReviewerUpdate(items=draft(*ids, subject=subject).items if ids else [], retire=[]).model_dump_json()
 
 
 @pytest.mark.anyio
@@ -55,7 +59,7 @@ async def test_reviewer_observations_are_scoped_and_verified(tmp_path):
     assert len(source.observations) == 2
 
     async def forged(prompt, schema):
-        return draft(3).model_dump_json()
+        return update(3)
 
     with pytest.raises(ValueError, match="distinct supplied"):
         await distill(source, "zh-CN", forged)
@@ -71,7 +75,7 @@ async def test_reviewer_observations_are_scoped_and_verified(tmp_path):
 
     async def revise(prompt, schema):
         assert "check cents" not in prompt and "rounding exception" in prompt
-        return draft(1, 3).model_dump_json()
+        return update(1, 3)
 
     record = await distill(source, "zh-CN", revise)
     memory.publish_reviewer(ALICE, source, record)
@@ -85,16 +89,84 @@ async def test_reviewer_observations_are_scoped_and_verified(tmp_path):
 
     async def reset(prompt, schema):
         assert json.loads(prompt[prompt.index("{") :])["earlier"] == {"items": []}
-        return '{"items":[]}'
+        return update()
 
     memory.publish_reviewer(ALICE, source, await distill(source, "zh-CN", reset))
     assert not memory.reviewer_profiles(ALICE)[0].preferences
 
 
 @pytest.mark.anyio
+async def test_approval_and_partial_update_preserve_prior_checks(tmp_path):
+    memory = MemoryService(tmp_path)
+    memory.record_participation(ALICE, "pr1", [feedback()], author="Lin")
+    (source,) = memory.reviewer_inputs(ALICE)
+    memory.publish_reviewer(ALICE, source, source.record("zh-CN", draft(1)))
+    (original,) = memory.reviewer_profiles(ALICE)[0].preferences
+    memory.record_participation(ALICE, "pr2", [feedback(2, role="approved", detail="LGTMeow")], author="Lin")
+    (source,) = memory.reviewer_inputs(ALICE)
+
+    async def approve(prompt, schema):
+        assert schema == ReviewerUpdate.model_json_schema()
+        return update()
+
+    memory.publish_reviewer(ALICE, source, await distill(source, "zh-CN", approve))
+    (profile,) = memory.reviewer_profiles(ALICE)
+    assert profile.reviewed_prs == 2
+    assert profile.preferences == [original]
+
+    memory.record_participation(ALICE, "pr3", [feedback(3, detail="check currency")], author="Lin")
+    (source,) = memory.reviewer_inputs(ALICE)
+
+    async def add(prompt, schema):
+        assert [r["id"] for r in json.loads(prompt[prompt.index("{") :])["reviews"]] == [3]
+        return update(3, subject="币种")
+
+    memory.publish_reviewer(ALICE, source, await distill(source, "zh-CN", add))
+    first, added = memory.reviewer_profiles(ALICE)[0].preferences
+    assert first == original
+    assert added.subject == "币种" and added.sources[0].url == feedback(3).url
+
+
+@pytest.mark.anyio
+async def test_rebuild_keeps_earlier_batches_and_requires_new_evidence_to_retire(tmp_path):
+    memory = MemoryService(tmp_path)
+    memory.record_participation(ALICE, "pr1", [feedback(detail="a" * 60000), feedback(2)], author="Lin")
+    (source,) = memory.reviewer_inputs(ALICE)
+    calls = []
+
+    async def generate(prompt, schema):
+        material = json.loads(prompt[prompt.index("{") :])
+        calls.append([r["id"] for r in material["reviews"]])
+        if len(calls) == 1:
+            return update(1)
+        assert material["earlier"] == draft(1).model_dump()
+        if len(calls) == 2:
+            return ReviewerUpdate(items=[], retire=[Retirement(subject="金额", evidence=1)]).model_dump_json()
+        return update()
+
+    record = await distill(source, "zh-CN", generate)
+    assert calls == [[1], [2], [2]]
+    assert record.draft == draft(1)
+
+
+def test_reviewer_replacement_at_capacity_is_explicit():
+    earlier = ReviewerDraft(items=[draft(n, subject=str(n)).items[0] for n in range(1, 13)])
+    change = ReviewerUpdate(items=draft(13).items, retire=[])
+    assert change.apply(earlier, {13}) == earlier
+    change.retire.append(Retirement(subject="1", evidence=13))
+    result = change.apply(earlier, {13})
+    assert result.items == [*earlier.items[1:], *change.items]
+    assert ReviewerUpdate(items=[], retire=change.retire).apply(earlier, {13}).items == earlier.items[1:]
+    with pytest.raises(ValueError, match="retire"):
+        change.apply(result, {13})
+    with pytest.raises(ValueError, match="new feedback"):
+        ReviewerUpdate(items=draft(1).items, retire=[]).apply(earlier, {13})
+
+
+@pytest.mark.anyio
 async def test_profile_sweep_runs_without_root_review_and_is_idempotent(tmp_path):
     model = MemoryModel()
-    model.responses[1] = draft(1).model_dump_json()
+    model.responses[1] = update(1)
     agent = batched_agent(tmp_path, model, language="zh-CN")
     try:
         agent.memory.record_participation(PUBLIC, "github:org/repo#1", [feedback()], author="Lin")
