@@ -193,6 +193,79 @@ async def test_acp_partial_message_is_not_a_success(reply, error):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("followup", ["COMPLETE\nverified", "still blocked", "COMPLETE", None])
+async def test_denied_tool_allows_one_continuation_in_the_same_session(tmp_path, monkeypatch, followup):
+    config = NyanpasuConfig(state_dir=tmp_path)
+    backend = AgyBackend(config)
+    started = AsyncMock()
+    writer = Mock(drain=AsyncMock())
+
+    def chunk(text):
+        update = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}
+        return {"method": "session/update", "params": {"sessionId": SESSION, "update": update}}
+
+    async def events():
+        yield {"id": 1, "result": {}}
+        yield {"id": 2, "result": {"sessionId": SESSION}}
+        for number in (3, 4):
+            if number == 3 or followup is None:
+                yield chunk("progress before a blocked tool")
+                options = [{"kind": "allow_once", "optionId": "yes"}, {"kind": "reject_once", "optionId": "no"}]
+                yield {
+                    "id": 99,
+                    "method": "session/request_permission",
+                    "params": {"sessionId": SESSION, "options": options, "toolCall": {"title": SECRET}},
+                }
+                response = json.loads(writer.write.call_args.args[0])
+                assert response["id"] == 99
+                assert response["result"]["outcome"] == {"outcome": "selected", "optionId": "no"}
+            else:
+                yield chunk(followup)
+            yield {"id": number, "result": {"stopReason": "end_turn"}}
+
+    async def interact(*args, exchange, **kwargs):
+        await exchange(writer, events())
+        return 0, ""
+
+    monkeypatch.setattr("nyanpasu.agy.JsonProcessRunner.interact", interact)
+    run = backend.run_turn(
+        cwd=tmp_path,
+        prompt="original task",
+        thread_id=None,
+        execution=config.resolve_execution(override=ExecutionOverride(backend="agy")),
+        on_started=started,
+    )
+    if followup == "COMPLETE\nverified":
+        result = await run
+        assert result.final_message == "verified"
+        assert result.turn_id == started.await_args_list[-1].args[1]
+    else:
+        with pytest.raises(PermissionError, match="permission denied") as failure:
+            await run
+        assert SECRET not in str(failure.value)
+
+    messages = [json.loads(c.args[0]) for c in writer.write.call_args_list]
+    prompts = [m["params"] for m in messages if m.get("method") == "session/prompt"]
+    assert len(prompts) == started.await_count == 2
+    assert started.await_args_list[0] != started.await_args_list[1]
+    for p, binding in zip(prompts, started.await_args_list, strict=True):
+        assert p["sessionId"] == binding.args[0] == SESSION
+        assert binding.args[1] in p["prompt"][0]["text"]
+    assert "original task" not in prompts[1]["prompt"][0]["text"]
+    assert SECRET not in prompts[1]["prompt"][0]["text"]
+
+
+@pytest.mark.anyio
+async def test_empty_turn_without_permission_request_is_not_resubmitted():
+    async def events():
+        yield {"id": 1, "result": {"stopReason": "end_turn"}}
+
+    client = AgyClient(Mock(drain=AsyncMock()), events())
+    with pytest.raises(RuntimeError, match="without an assistant message"):
+        await client.prompt(SESSION, "work")
+
+
+@pytest.mark.anyio
 async def test_acp_cancel_targets_the_active_session():
     waiting = asyncio.Event()
 

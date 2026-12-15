@@ -23,6 +23,12 @@ if TYPE_CHECKING:
 TURN_PREFIX = "<!-- nyanpasu-turn "
 INSTRUCTIONS_START = "<nyanpasu_instructions>\n"
 INSTRUCTIONS_END = "\n</nyanpasu_instructions>\n\n"
+AFTER_PERMISSION_DENIAL = (
+    "The last tool request was denied. Do not retry it, bypass the denial or repeat completed actions. "
+    "Continue independent work under the original instructions. If a required step is blocked, "
+    "do not publish or claim success. Explain what remains unverified. Only if the task is complete, "
+    "put COMPLETE on a line by itself before your final answer."
+)
 
 
 class AgyBackend:
@@ -66,10 +72,6 @@ class AgyBackend:
                 output_schema=output_schema,
             )
 
-        # ACP does not echo a user message ID. Record it in the native input for
-        # immediate task binding, including interrupted turns without a response.
-        turn_id = str(uuid4())
-        prompt = f"{TURN_PREFIX}{turn_id} -->\n{prompt}"
         result = None
 
         async def exchange(writer: asyncio.StreamWriter, events: AsyncIterator[dict]) -> None:
@@ -87,10 +89,23 @@ class AgyBackend:
             for key, value in (("model", execution.model), ("thought_level", execution.reasoning)):
                 if value is not None:
                     await client.request("session/set_config_option", sessionId=session_id, configId=key, value=value)
-            if on_started:
-                await on_started(session_id, turn_id)
-            answer = await client.prompt(session_id, prompt)
-            result = RunResult(thread_id=session_id, turn_id=turn_id, final_message=answer)
+            # A denied request can end the prompt without a reply. Give the same
+            # session one chance to finish independent work within the original timeout.
+            for index, text in enumerate((prompt, AFTER_PERMISSION_DENIAL)):
+                # ACP does not echo a user message ID. Bind each native input to its task.
+                turn_id = str(uuid4())
+                if on_started:
+                    await on_started(session_id, turn_id)
+                answer = await client.prompt(session_id, f"{TURN_PREFIX}{turn_id} -->\n{text}")
+                if answer is None:
+                    continue
+                if index:
+                    status, _, answer = answer.strip().partition("\n")
+                    if status.strip() != "COMPLETE" or not answer.strip():
+                        break
+                result = RunResult(thread_id=session_id, turn_id=turn_id, final_message=answer)
+                return
+            raise PermissionError("agy tool permission denied; task completion unconfirmed, see the session transcript")
 
         returncode, stderr = await self._runner.interact(
             [*self.config.process.command, "acp"],
@@ -195,6 +210,7 @@ class AgyClient:
         self.request_id = 0
         self.message_id = None
         self.chunks: list[str] = []
+        self.permission_denied = False
 
     async def send(self, **message: Any) -> None:
         data = json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False)
@@ -219,7 +235,12 @@ class AgyClient:
     async def reply(self, message: dict) -> None:
         # Native allow/deny rules run first. No operator is present to approve a prompt.
         if message["method"] == "session/request_permission":
-            await self.send(id=message["id"], result={"outcome": {"outcome": "cancelled"}})
+            self.permission_denied = True
+            self.chunks.clear()  # Progress before the denial is not a final answer.
+            options = message["params"].get("options", [])
+            reject = next((o for o in options if o["kind"] == "reject_once"), None)
+            outcome = {"outcome": "selected", "optionId": reject["optionId"]} if reject else {"outcome": "cancelled"}
+            await self.send(id=message["id"], result={"outcome": outcome})
         else:
             await self.send(id=message["id"], error={"code": -32601, "message": "Method not supported"})
 
@@ -233,7 +254,9 @@ class AgyClient:
                 self.chunks.clear()
             self.chunks.append(update["content"]["text"])
 
-    async def prompt(self, session_id: str, text: str) -> str:
+    async def prompt(self, session_id: str, text: str) -> str | None:
+        self.permission_denied = False
+        self.chunks.clear()
         try:
             result = await self.request("session/prompt", sessionId=session_id, prompt=[{"type": "text", "text": text}])
         except asyncio.CancelledError:
@@ -243,6 +266,9 @@ class AgyClient:
             raise
         if result.get("stopReason") != "end_turn":
             raise RuntimeError(f"agy prompt stopped: {redact(result.get('stopReason'))}")
-        if not self.chunks:
+        answer = "".join(self.chunks)
+        if not answer.strip():
+            if self.permission_denied:
+                return None
             raise RuntimeError("agy ended the turn without an assistant message")
-        return "".join(self.chunks)
+        return answer

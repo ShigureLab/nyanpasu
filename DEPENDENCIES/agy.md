@@ -34,6 +34,12 @@ driver = "agy"
 
 Use `uv run nyanpasu explain-target --backend agy` to check routing. Select `--target agy` for one task or set `backend = "agy"` in a task kind's execution settings. Model and reasoning overrides set the [ACP options](https://antigravity.google/docs/ide/extensions/acp/) `model` and `thought_level`, or `--model` and `--effort` in headless mode. Omit them to use native defaults.
 
-Nyanpasu uses the CLI's [native permission settings](https://antigravity.google/docs/learn/permissions-and-unattended-runs/). Nyanpasu cancels interactive ACP permission requests. Configure the tools required by unattended tasks in the service account. Additional CLI flags such as `--sandbox` can go in `backends.agy.process.command`. For API key authentication, configure [the Gemini provider](https://antigravity.google/docs/settings/?tab=cli) and explicitly forward `GEMINI_API_KEY` through `process.pass_env`.
+## Unattended tasks
+
+Configure the CLI's [native permissions](https://antigravity.google/docs/learn/permissions-and-unattended-runs/) for the service account. Test the required commands in the deployment environment, including access to task control. The CLI's `auto` mode depends on a working terminal sandbox and can still request approval.
+
+Nyanpasu never approves interactive ACP requests. If a denial ends the turn without a reply, it asks the same session once to finish independent work within the original timeout. The blocked operation stays denied. The continuation must confirm completion explicitly or the task fails with a permission error. Both turns are recorded under the same task.
+
+Additional CLI flags such as `--sandbox` can go in `backends.agy.process.command`. For API key authentication, configure [the Gemini provider](https://antigravity.google/docs/settings/?tab=cli) and explicitly forward `GEMINI_API_KEY` through `process.pass_env`.
 
 For GitHub review, install the [required skills](index.md#agent-skills) in the service account's [skill directory](https://antigravity.google/docs/skills/) and configure agent-side GitHub credentials.
