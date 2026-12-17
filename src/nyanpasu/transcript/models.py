@@ -431,6 +431,7 @@ class ModelUsageSnapshot(ContractModel):
     periods: ModelUsagePeriods
     latest_at: float | None
     unavailable_sessions: int
+    stale: bool = False
 
     @computed_field
     @property

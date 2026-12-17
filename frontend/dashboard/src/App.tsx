@@ -42,7 +42,7 @@ export function App({ onSignOut }: { onSignOut?: () => void }) {
     state: sessionState,
     context: selection.get('context'),
   });
-  const sessions = useSessions(sessionPath, live, refresh);
+  const sessions = useSessions(view === 'sessions' ? sessionPath : null, live, refresh);
   const session = selection.get('session');
   useEffect(() => {
     document.documentElement.dataset.theme = theme;

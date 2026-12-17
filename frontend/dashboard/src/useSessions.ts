@@ -4,12 +4,12 @@ import { useApi } from './api';
 
 const PAGE_SIZE = 50;
 
-export function useSessions(path: string, live: boolean, refresh: number) {
+export function useSessions(path: string | null, live: boolean, refresh: number) {
   const { get } = useApi();
   const [range, setRange] = useState({ path, pages: 1 });
   const pages = range.path === path ? range.pages : 1;
   const [state, setState] = useState<{
-    path: string;
+    path: string | null;
     pages: number;
     data?: SessionPage;
     error?: string;
@@ -18,6 +18,7 @@ export function useSessions(path: string, live: boolean, refresh: number) {
   const previous = useRef({ path: '', pages: 0, refresh: -1 });
 
   useEffect(() => {
+    if (!path) return;
     setRange((current) => (current.path === path ? current : { path, pages: 1 }));
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;

@@ -329,7 +329,7 @@ def dashboard_router(
         }
 
     @router.get("/model-usage", response_model=ModelUsageSnapshot)
-    async def model_usage():
-        return await usage_reader.read()
+    async def model_usage(prefer_cached: bool = False):
+        return await usage_reader.read(prefer_cached=prefer_cached)
 
     return router

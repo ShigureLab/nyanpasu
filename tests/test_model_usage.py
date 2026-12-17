@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
@@ -12,15 +13,53 @@ from nyanpasu.config import NyanpasuConfig, ServerConfig
 from nyanpasu.models import AgentTask, SubtaskRequest, TaskAction
 from nyanpasu.store import StateStore
 from nyanpasu.targets import ExecutionOverride
+from nyanpasu.transcript import usage_logs
 from nyanpasu.transcript.codex import zstd
 from nyanpasu.transcript.models import ModelUsageTotals
 from nyanpasu.transcript.pricing import estimate_api_cost
-from nyanpasu.transcript.usage import agy_calls
+from nyanpasu.transcript.queries import TranscriptReader
+from nyanpasu.transcript.usage import ModelUsageReader, agy_calls
 from nyanpasu.web import create_app
 from tests.claude_source import SESSION, write_session
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+@pytest.mark.anyio
+async def test_usage_preview_reuses_last_successful_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    config = NyanpasuConfig(state_dir=tmp_path)
+    StateStore(config.db_path)
+    reader = ModelUsageReader(
+        config, TranscriptReader(config.db_path, lambda _: pytest.fail("unexpected history read"))
+    )
+    clock = 0
+    monkeypatch.setattr("nyanpasu.transcript.usage.monotonic", lambda: clock)
+
+    first, concurrent = await asyncio.gather(reader.read(prefer_cached=True), reader.read())
+    assert concurrent is first
+    assert not first.stale
+    clock = 29
+    assert await reader.read(prefer_cached=True) == first
+    clock = 30
+    preview = await reader.read(prefer_cached=True)
+    assert preview.stale and preview.periods == first.periods
+    assert not first.stale
+
+    with monkeypatch.context() as patch:
+
+        def fail():
+            raise OSError("scan failed")
+
+        patch.setattr(reader, "_read", fail)
+        with pytest.raises(OSError, match="scan failed"):
+            await reader.read()
+        assert await reader.read(prefer_cached=True) == preview
+
+    refreshed, concurrent = await asyncio.gather(reader.read(), reader.read())
+    assert refreshed is concurrent and refreshed is not first
+    assert not refreshed.stale
+    assert await reader.read(prefer_cached=True) == refreshed
 
 
 @pytest.mark.anyio
@@ -229,7 +268,9 @@ async def test_model_usage_reads_native_history_and_refreshes(tmp_path: Path, mo
         assert (await client.get("/api/model-usage")).json() == response_data
         with transcript.open("ab") as stream:
             stream.write(appended[-1:])
+        assert (await client.get("/api/model-usage?prefer_cached=true")).json() == response_data
         refreshed = (await client.get("/api/model-usage")).json()
+        assert (await client.get("/api/model-usage?prefer_cached=true")).json() == refreshed
         assert refreshed["periods"]["last_24h"]["calls"] == 3
         assert refreshed["periods"]["last_24h"]["output_tokens"] == 18
         monkeypatch.setattr("nyanpasu.transcript.usage.time", (now + timedelta(hours=1)).timestamp)
@@ -237,6 +278,135 @@ async def test_model_usage_reads_native_history_and_refreshes(tmp_path: Path, mo
         assert shifted["calls"] == 2
         assert shifted["cost_usd"] == pytest.approx(0.000176)
         assert shifted["cost_buckets"][-1]["cost_usd"] == pytest.approx(shifted["cost_usd"])
+
+
+@pytest.fixture
+def usage_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    home = tmp_path / "codex"
+    config = NyanpasuConfig(
+        state_dir=tmp_path / "state",
+        backends={"codex": {"driver": "codex", "process": {"env": {"CODEX_HOME": str(home)}}}},
+    )
+    store = StateStore(config.db_path)
+    task = AgentTask(
+        task_id="task",
+        context_key="context",
+        action=TaskAction.RUN,
+        prompt="private input",
+        kind="review",
+        execution=config.resolve_execution(),
+    )
+    store.record_task(task)
+    store.bind_task_execution(task.task_id, SESSION, "turn")
+    reader = TranscriptReader(config.db_path, lambda _: pytest.fail("unexpected history read"))
+    log = home / "sessions" / f"rollout-{SESSION}.jsonl"
+    log.parent.mkdir(parents=True)
+    now = datetime(2026, 11, 24, 5, 17, tzinfo=UTC)
+    monkeypatch.setattr("nyanpasu.transcript.usage.time", now.timestamp)
+
+    def append(kind: str, *, age: int = 0, **fields):
+        stamp = (now - timedelta(seconds=age)).isoformat()
+        record = {"type": kind, "timestamp": stamp, "payload": fields}
+        with log.open("a") as stream:
+            stream.write(json.dumps(record) + "\n")
+
+    append("session_meta", id=SESSION, model_provider="openai", instructions="private instructions")
+    append("turn_context", turn_id="turn", model="gpt-6.2-sol")
+    append("response_item", content="private response")
+    return config, reader, log, append, now
+
+
+@pytest.mark.anyio
+async def test_usage_restores_snapshot_then_only_parses_new_lines(usage_history, monkeypatch):
+    config, reader, _, append, _ = usage_history
+    append("event_msg", type="token_count", info={"total_token_usage": {"input_tokens": 17}})
+    first = await ModelUsageReader(config, reader).read()
+    assert first.periods.all_time.input_tokens == 17
+    cache = config.state_dir / "model-usage.sqlite3"
+    assert cache.stat().st_mode & 0o077 == 0
+    persisted = cache.read_bytes()
+    for text in (b"private input", b"private instructions", b"private response"):
+        assert text not in persisted
+
+    restarted = ModelUsageReader(config, reader)
+    with monkeypatch.context() as patch:
+        patch.setattr(restarted, "_sessions", lambda: pytest.fail("preview scanned the task DB"))
+        preview = await restarted.read(prefer_cached=True)
+        assert preview.stale and preview.periods == first.periods
+    with monkeypatch.context() as patch:
+        patch.setattr("nyanpasu.transcript.usage_cache.open_regular_file", lambda *_: pytest.fail("reopened log"))
+        assert await restarted.read() == first
+        patch.setattr("nyanpasu.transcript.usage.UsageWindow.adjust", lambda *_: pytest.fail("recounted stable log"))
+        assert await restarted.read() == first
+
+    seen = []
+    original = usage_logs.records
+
+    def track(lines, marker):
+        for record in original(lines, marker):
+            seen.append(record["type"])
+            yield record
+
+    monkeypatch.setattr(usage_logs, "records", track)
+    append("event_msg", type="token_count", info={"total_token_usage": {"input_tokens": 22}})
+    second = await restarted.read()
+    assert (second.periods.all_time.input_tokens, second.periods.all_time.calls) == (22, 2)
+    assert seen == ["event_msg"]
+
+    # An explicit response supersedes the cumulative snapshots for the entire turn.
+    append("token_usage_record", thread_id=SESSION, response_id="a", usage={"input_tokens": 20})
+    replaced = await restarted.read()
+    assert (replaced.periods.last_24h.input_tokens, replaced.periods.last_24h.calls) == (20, 1)
+    append("token_usage_record", thread_id=SESSION, response_id="a", usage={"input_tokens": 20})
+    append("turn_context", turn_id="turn", model="gpt-6.3-astra")
+    updated = await ModelUsageReader(config, reader).read()
+    assert seen == ["event_msg", "token_usage_record", "token_usage_record", "turn_context"]
+    assert updated.periods.all_time.calls == 1
+    assert updated.periods.last_24h.by_model[0].model == "gpt-6.3-astra"
+    assert updated.periods.all_time.cost_usd == pytest.approx(0.00016)
+
+
+@pytest.mark.anyio
+async def test_usage_invalidates_rewritten_archived_and_removed_logs(usage_history):
+    config, reader, log, append, _ = usage_history
+    usage = ModelUsageReader(config, reader)
+    append("token_usage_record", thread_id=SESSION, response_id="first", usage={"input_tokens": 5})
+    assert (await usage.read()).periods.last_24h.input_tokens == 5
+    # Rewriting the same inode with a larger file must not be mistaken for an append.
+    log.write_bytes(
+        log.read_bytes().replace(b'"first"', b'"different"').replace(b'"input_tokens": 5', b'"input_tokens": 88')
+    )
+    assert (await usage.read()).periods.last_24h.input_tokens == 88
+    archive = log.parent.parent / "archived_sessions" / (log.name + ".zst")
+    archive.parent.mkdir()
+    archive.write_bytes(zstd.compress(log.read_bytes()))
+    log.unlink()
+    assert (await usage.read()).periods.last_24h.input_tokens == 88
+    archive.unlink()
+    missing = await usage.read()
+    assert missing.unavailable_sessions == 1
+    assert missing.latest_at is None and missing.periods.all_time.calls == 0
+    assert missing.periods.last_24h.by_model == []
+    assert missing.periods.last_24h.top_sessions == []
+    assert missing.periods.last_24h.cost_usd is None
+
+
+@pytest.mark.anyio
+async def test_usage_moves_only_due_sessions_across_window_edges(usage_history, monkeypatch):
+    config, reader, _, append, now = usage_history
+    for i, age in enumerate([1, 3600, 86400, 7 * 86400, 30 * 86400, -10]):
+        append("token_usage_record", age=age, thread_id=SESSION, response_id=str(i), usage={"input_tokens": 10})
+    usage = ModelUsageReader(config, reader)
+    initial = await usage.read()
+    assert initial.periods.last_24h.calls == 3
+    assert initial.periods.last_24h.cost_buckets[-1].calls == 2
+    for elapsed in (1, 10, 11, 3600, 86401, 31 * 86400):
+        monkeypatch.setattr("nyanpasu.transcript.usage.time", lambda elapsed=elapsed: now.timestamp() + elapsed)
+        incremental = await usage.read()
+        rebuilt = await ModelUsageReader(config, reader).read()
+        assert incremental == rebuilt
+        assert incremental.periods.all_time.calls == 6
+    assert incremental.periods.last_30d.calls == 0
 
 
 def test_agy_compaction_uses_the_preceding_planner_model_when_missing():
@@ -257,6 +427,10 @@ def test_agy_compaction_uses_the_preceding_planner_model_when_missing():
     ]
     calls = list(agy_calls(steps))
     assert [call.model for call in calls] == [None, neon, neon, carbon, neon, carbon, carbon, None]
+    state = usage_logs.AgyLog()
+    agy_calls(steps[:2], state)
+    restored = usage_logs.AgyLog.model_validate_json(state.model_dump_json(exclude_defaults=True))
+    assert list(agy_calls(steps[2:], restored)) == calls
     checkpoint = calls[2]
     assert estimate_api_cost(checkpoint.provider, checkpoint.model, checkpoint.tokens) == pytest.approx(0.000378)
 

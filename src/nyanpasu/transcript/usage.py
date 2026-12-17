@@ -1,23 +1,21 @@
 from __future__ import annotations
 
-import json
-import re
+import os
 import stat
 from collections import defaultdict
-from dataclasses import dataclass, replace
-from datetime import datetime
+from dataclasses import asdict, dataclass, replace
 from heapq import nlargest
-from time import time
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from time import monotonic, time
+from typing import TYPE_CHECKING
 
 import anyio.to_thread as to_thread
 from anyio import Lock
 
 from nyanpasu.environment import HOME_KEY, agy_home, claude_projects, codex_home, process_env
 from nyanpasu.redaction import redact
-from nyanpasu.safe_files import open_regular_file
 from nyanpasu.transcript.agy import transcript_path as agy_transcript_path
-from nyanpasu.transcript.codex import open_rollout, zstd
+from nyanpasu.transcript.codex import zstd
 from nyanpasu.transcript.history import session_key
 from nyanpasu.transcript.models import (
     ModelUsageByAgent,
@@ -31,200 +29,60 @@ from nyanpasu.transcript.models import (
     ModelUsageWindow,
 )
 from nyanpasu.transcript.pricing import estimate_api_cost
+from nyanpasu.transcript.usage_cache import LogKey, Signature, read_log, read_snapshot, usage_cache, write_snapshot
+from nyanpasu.transcript.usage_logs import (
+    agy_calls as agy_calls,
+    claude_calls as claude_calls,
+    codex_calls as codex_calls,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Iterator
+    import sqlite3
+    from collections.abc import Iterator
     from os import stat_result
-    from pathlib import Path
 
     from nyanpasu.config import NyanpasuConfig
     from nyanpasu.transcript.queries import TranscriptReader
+    from nyanpasu.transcript.usage_logs import Call
 
 DAY = 86_400
-CODEX_USAGE = re.compile(rb'"type"\s*:\s*"(session_meta|turn_context|task_started|token_usage_record|token_count)"')
-CLAUDE_USAGE = re.compile(rb'"type"\s*:\s*"assistant"')
-AGY_USAGE = re.compile(rb'"type"\s*:\s*"(PLANNER_RESPONSE|CHECKPOINT)"')
-CODEX_TOKEN_FIELDS = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens")
+SNAPSHOT_TTL = 30
 
 
-@dataclass(frozen=True, slots=True)
-class Call:
-    timestamp: float
-    model: str | None
-    tokens: ModelUsageTotals
-    provider: str | None = None
+@dataclass(slots=True)
+class CostCounter:
+    calls: int = 0
+    priced_calls: int = 0
+    cost_usd: float | None = None
+
+    def add_cost(self, usage: ModelUsageCost | CostCounter, sign: int) -> None:
+        self.calls += sign * usage.calls
+        if usage.cost_usd is not None:
+            self.priced_calls += sign * usage.priced_calls
+            self.cost_usd = (self.cost_usd or 0.0) + sign * usage.cost_usd if self.priced_calls else None
 
 
-def number(record: dict, key: str) -> int:
-    value = record.get(key)
-    return value if type(value) is int and value >= 0 else 0
+@dataclass(slots=True)
+class UsageCounter(CostCounter):
+    """Accumulate in plain counters and construct API models only for the snapshot."""
 
+    cached_calls: int = 0
+    input_tokens: int = 0
+    cached_input_tokens: int = 0
+    cache_write_tokens: int = 0
+    output_tokens: int = 0
 
-def token_use(input_tokens: int, cache_read: int, cache_write: int, output_tokens: int) -> ModelUsageTotals:
-    cache_read = min(cache_read, input_tokens)
-    return ModelUsageTotals(
-        calls=1,
-        cached_calls=int(cache_read > 0),
-        input_tokens=input_tokens,
-        cached_input_tokens=cache_read,
-        cache_write_tokens=min(cache_write, input_tokens - cache_read),
-        output_tokens=output_tokens,
-    )
+    def add(self, usage: ModelUsageTotals | UsageCounter, sign: int = 1) -> None:
+        self.add_cost(usage, sign)
+        self.cached_calls += sign * usage.cached_calls
+        self.input_tokens += sign * usage.input_tokens
+        self.cached_input_tokens += sign * usage.cached_input_tokens
+        self.cache_write_tokens += sign * usage.cache_write_tokens
+        self.output_tokens += sign * usage.output_tokens
 
-
-def records(lines: Iterable[bytes], marker: re.Pattern[bytes]) -> Iterator[dict[str, Any]]:
-    for line in lines:
-        if line.endswith(b"\n") and marker.search(line):
-            record = json.loads(line)
-            if isinstance(record, dict):
-                yield record
-
-
-def call_time(record: dict, key: str = "timestamp") -> float:
-    timestamp = record.get(key)
-    if not isinstance(timestamp, str):
-        raise ValueError("Usage record has no timestamp")
-    parsed = datetime.fromisoformat(timestamp)
-    if parsed.tzinfo is None:
-        raise ValueError("Usage timestamp has no timezone")
-    return parsed.timestamp()
-
-
-def codex_calls(lines: Iterable[bytes], thread_id: str) -> Iterator[Call]:
-    turn = model = None
-    provider = None
-    models: dict[str, str] = {}
-    explicit_turns: set[str | None] = set()
-    response_ids: set[str] = set()
-    explicit: list[tuple[str | None, Call]] = []
-    snapshots: list[tuple[str | None, Call]] = []
-    previous = dict.fromkeys(CODEX_TOKEN_FIELDS, 0)
-    for record in records(lines, CODEX_USAGE):
-        payload = record.get("payload")
-        if not isinstance(payload, dict):
-            continue
-        kind = record.get("type")
-        if kind == "session_meta":
-            if payload.get("id") != thread_id:
-                raise ValueError("Codex rollout belongs to a different session")
-            observed_provider = payload.get("model_provider")
-            provider = observed_provider if isinstance(observed_provider, str) else None
-        if kind == "turn_context":
-            turn, observed_model = payload.get("turn_id"), payload.get("model")
-            if isinstance(observed_model, str):
-                model = observed_model
-                if isinstance(turn, str):
-                    models[turn] = model
-        if kind == "event_msg" and payload.get("type") == "task_started":
-            turn = payload.get("turn_id")
-        if kind == "token_usage_record" and payload.get("thread_id") == thread_id:
-            usage, response_id = payload.get("usage"), payload.get("response_id")
-            if not isinstance(usage, dict):
-                continue
-            call_turn = payload.get("turn_id") or turn
-            explicit_turns.add(call_turn)
-            if isinstance(response_id, str):
-                if response_id in response_ids:
-                    continue
-                response_ids.add(response_id)
-            tokens = token_use(*(number(usage, key) for key in CODEX_TOKEN_FIELDS))
-            if tokens.input_tokens or tokens.output_tokens:
-                explicit.append((call_turn, Call(call_time(record), model, tokens, provider)))
-        if kind == "event_msg" and payload.get("type") == "token_count":
-            info = payload.get("info")
-            total = info.get("total_token_usage") if isinstance(info, dict) else None
-            if not isinstance(total, dict):
-                continue
-            counters = {key: number(total, key) for key in CODEX_TOKEN_FIELDS}
-            delta = {key: max(0, counters[key] - previous[key]) for key in CODEX_TOKEN_FIELDS}
-            if (
-                counters["input_tokens"] + counters["output_tokens"]
-                < previous["input_tokens"] + previous["output_tokens"]
-            ):
-                # Older CLIs could restart the cumulative counter after resuming a session.
-                delta = counters
-            previous = counters
-            tokens = token_use(*(delta[key] for key in CODEX_TOKEN_FIELDS))
-            if tokens.input_tokens or tokens.output_tokens:
-                snapshots.append((turn, Call(call_time(record), model, tokens, provider)))
-
-    # Modern rollouts retain individual responses (including compaction), alongside
-    # UI snapshots. A legacy turn only has cumulative counters.
-    for call_turn, call in explicit:
-        yield replace(call, model=models.get(call_turn, call.model) if call_turn is not None else call.model)
-    for call_turn, call in snapshots:
-        if call_turn not in explicit_turns:
-            yield call
-
-
-def claude_calls(lines: Iterable[bytes], thread_id: str) -> Iterable[Call]:
-    calls: dict[str, Call] = {}
-    for record in records(lines, CLAUDE_USAGE):
-        if record.get("type") != "assistant" or record.get("sessionId") != thread_id:
-            continue
-        message = record.get("message")
-        if not isinstance(message, dict):
-            continue
-        message_id, usage = message.get("id"), message.get("usage")
-        if not isinstance(message_id, str) or not isinstance(usage, dict):
-            continue
-        read = number(usage, "cache_read_input_tokens")
-        write = number(usage, "cache_creation_input_tokens")
-        tokens = token_use(number(usage, "input_tokens") + read + write, read, write, number(usage, "output_tokens"))
-        if tokens.input_tokens or tokens.output_tokens:
-            # Multiple streamed content blocks share a response ID and repeat its usage.
-            timestamp = calls[message_id].timestamp if message_id in calls else call_time(record)
-            model = message.get("model")
-            calls[message_id] = Call(timestamp, model if isinstance(model, str) else None, tokens)
-    return calls.values()
-
-
-def agy_calls(lines: Iterable[bytes]) -> Iterator[Call]:
-    planner_model = None
-    for record in records(lines, AGY_USAGE):
-        kind = record.get("type")
-        if kind not in {"PLANNER_RESPONSE", "CHECKPOINT"}:
-            continue
-        model = record.get("model")
-        model = model if isinstance(model, str) and model else None
-        if kind == "PLANNER_RESPONSE":
-            planner_model = model
-        elif model is None:
-            # AGY records compaction tokens without a model. Estimate at the preceding planner's rate.
-            model = planner_model
-        # Per-step usage excludes cache reads from input and includes thinking in output.
-        read = number(record, "cache_read_tokens")
-        tokens = token_use(number(record, "input_tokens") + read, read, 0, number(record, "output_tokens"))
-        if tokens.input_tokens or tokens.output_tokens:
-            yield Call(call_time(record, "created_at"), model, tokens, "agy")
-
-
-def add_cost(totals: ModelUsageCost, addition: ModelUsageCost) -> None:
-    totals.calls += addition.calls
-    if addition.cost_usd is not None:
-        totals.cost_usd = (totals.cost_usd or 0.0) + addition.cost_usd
-        totals.priced_calls += addition.priced_calls
-
-
-def add_usage(totals: ModelUsageTotals, addition: ModelUsageTotals) -> None:
-    add_cost(totals, addition)
-    totals.cached_calls += addition.cached_calls
-    totals.input_tokens += addition.input_tokens
-    totals.cached_input_tokens += addition.cached_input_tokens
-    totals.cache_write_tokens += addition.cache_write_tokens
-    totals.output_tokens += addition.output_tokens
-
-
-def total_tokens(totals: ModelUsageTotals) -> int:
-    return totals.input_tokens + totals.output_tokens
-
-
-@dataclass(frozen=True, slots=True)
-class LogUsage:
-    signature: tuple[int, int, int, int]
-    all_time: ModelUsageTotals
-    latest_at: float
-    recent: tuple[Call, ...]
+    @property
+    def total_tokens(self) -> int:
+        return self.input_tokens + self.output_tokens
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,50 +94,107 @@ class BoundSession:
     agent: str | None
 
 
+@dataclass(slots=True)
+class LogUsage:
+    signature: Signature
+    session: BoundSession
+    all_time: UsageCounter
+    latest_at: float
+    recent: tuple[Call, ...]
+    next_change: float = 0
+
+
 class UsageWindow:
-    def __init__(self, end: float, count: int, bucket_seconds: int):
-        self.start = end - count * bucket_seconds
+    def __init__(self, count: int, bucket_seconds: int):
         self.bucket_seconds = bucket_seconds
-        self.cost_buckets = [
-            ModelUsageCostBucket(start_at=self.start + i * bucket_seconds, end_at=self.start + (i + 1) * bucket_seconds)
-            for i in range(count)
-        ]
-        self.total = ModelUsageTotals()
-        self.agents: dict[str | None, ModelUsageTotals] = defaultdict(ModelUsageTotals)
-        self.models: dict[tuple[str, str | None], ModelUsageTotals] = defaultdict(ModelUsageTotals)
-        self.sessions: list[tuple[BoundSession, ModelUsageTotals]] = []
+        self.duration = count * bucket_seconds
+        self.cost_buckets = [CostCounter() for _ in range(count)]
+        self.total = UsageCounter()
+        self.agents: dict[str | None, UsageCounter] = defaultdict(UsageCounter)
+        self.models: dict[tuple[str, str | None], UsageCounter] = defaultdict(UsageCounter)
+        self.sessions: dict[BoundSession, UsageCounter] = {}
 
-    def record_cost(self, call: Call) -> None:
-        index = int((call.timestamp - self.start) / self.bucket_seconds)
-        # A call exactly at the snapshot time belongs in the last bucket.
-        add_cost(self.cost_buckets[min(index, len(self.cost_buckets) - 1)], call.tokens)
+    def adjust(self, log: LogUsage, end: float, sign: int) -> float:
+        """Add or remove one session, returning its next rolling bucket boundary."""
+        start = end - self.duration
+        next_change = float("inf")
+        session = log.session
+        totals = UsageCounter()
+        for call in log.recent:
+            if call.timestamp < start:
+                continue
+            if call.timestamp > end:
+                next_change = min(next_change, call.timestamp)
+                continue
+            index = min(int((call.timestamp - start) / self.bucket_seconds), len(self.cost_buckets) - 1)
+            self.cost_buckets[index].add_cost(call.tokens, sign)
+            next_change = min(next_change, call.timestamp + self.duration - index * self.bucket_seconds)
+            totals.add(call.tokens)
+            model = session.backend, call.model
+            self.models[model].add(call.tokens, sign)
+            if not self.models[model].calls:
+                del self.models[model]
+        if totals.calls:
+            self.total.add(totals, sign)
+            agent = redact(session.agent)
+            self.agents[agent].add(totals, sign)
+            if not self.agents[agent].calls:
+                del self.agents[agent]
+            if sign > 0:
+                self.sessions[session] = totals
+            else:
+                del self.sessions[session]
+        return next_change
 
-    def snapshot(self) -> ModelUsageWindow:
+    def snapshot(self, end: float) -> ModelUsageWindow:
+        start = end - self.duration
         return ModelUsageWindow(
-            **self.total.model_dump(),
-            cost_buckets=self.cost_buckets,
+            **asdict(self.total),
+            cost_buckets=[
+                ModelUsageCostBucket(
+                    start_at=start + i * self.bucket_seconds,
+                    end_at=start + (i + 1) * self.bucket_seconds,
+                    **asdict(bucket),
+                )
+                for i, bucket in enumerate(self.cost_buckets)
+            ],
             by_agent=[
-                ModelUsageByAgent(**usage.model_dump(), agent=agent)
-                for agent, usage in sorted(self.agents.items(), key=lambda item: -total_tokens(item[1]))
+                ModelUsageByAgent(**asdict(usage), agent=agent)
+                for agent, usage in sorted(self.agents.items(), key=lambda item: -item[1].total_tokens)
             ],
             by_model=[
-                ModelUsageByModel(**usage.model_dump(), backend=backend, model=model)
-                for (backend, model), usage in sorted(self.models.items(), key=lambda item: -total_tokens(item[1]))
+                ModelUsageByModel(**asdict(usage), backend=backend, model=model)
+                for (backend, model), usage in sorted(self.models.items(), key=lambda item: -item[1].total_tokens)
             ],
             top_sessions=[
                 ModelUsageBySession(
-                    **usage.model_dump(),
+                    **asdict(usage),
                     backend=session.backend,
                     context_key=redact(session.context_key),
                     thread_id=session.thread_id,
                     session_id=session_key(session.backend, session.thread_id) if session.linked else None,
                 )
-                for session, usage in nlargest(20, self.sessions, key=lambda item: total_tokens(item[1]))
+                for session, usage in nlargest(20, self.sessions.items(), key=lambda item: item[1].total_tokens)
             ],
         )
 
 
-def native_paths(root: Path, driver: str, sessions: dict[str, BoundSession]) -> Iterator[tuple[str, Path]]:
+def codex_rollouts(directory: Path | str) -> Iterator[os.DirEntry[str]]:
+    # Retain directory entries for stat rather than building a Path for every archived file.
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    yield from codex_rollouts(entry.path)
+                elif entry.name.startswith("rollout-") and entry.name.endswith((".jsonl", ".jsonl.zst")):
+                    yield entry
+    except OSError:
+        return
+
+
+def native_paths(
+    root: Path, driver: str, sessions: dict[str, BoundSession]
+) -> Iterator[tuple[str, Path | os.DirEntry[str]]]:
     if driver == "agy":
         for thread_id in sessions:
             try:
@@ -292,14 +207,12 @@ def native_paths(root: Path, driver: str, sessions: dict[str, BoundSession]) -> 
             yield path.stem, path
     else:
         for directory in ("sessions", "archived_sessions"):
-            for path in (root / directory).rglob("rollout-*.jsonl*"):
-                name = path.name.removesuffix(".zst")
-                if name.endswith(".jsonl"):
-                    yield name.removesuffix(".jsonl")[-36:], path
+            for entry in codex_rollouts(root / directory):
+                yield entry.name.removesuffix(".zst").removesuffix(".jsonl")[-36:], entry
 
 
-def native_logs(root: Path, driver: str, sessions: dict[str, BoundSession]) -> dict[str, tuple[Path, stat_result]]:
-    logs: dict[str, tuple[Path, stat_result]] = {}
+def native_logs(root: Path, driver: str, sessions: dict[str, BoundSession]) -> dict[str, tuple[str, stat_result]]:
+    logs: dict[str, tuple[str, stat_result]] = {}
     for thread_id, path in native_paths(root, driver, sessions):
         if thread_id not in sessions:
             continue
@@ -311,26 +224,57 @@ def native_logs(root: Path, driver: str, sessions: dict[str, BoundSession]) -> d
             continue
         previous = logs.get(thread_id)
         # Archiving can briefly expose two paths for the same session.
-        if previous is None or (info.st_mtime_ns, path.suffix == ".jsonl") > (
+        if previous is None or (info.st_mtime_ns, path.name.endswith(".jsonl")) > (
             previous[1].st_mtime_ns,
-            previous[0].suffix == ".jsonl",
+            previous[0].endswith(".jsonl"),
         ):
-            logs[thread_id] = path, info
+            logs[thread_id] = os.fspath(path), info
     return logs
 
 
 class ModelUsageReader:
-    """Project the service's native logs without starting CLI processes or persisting another ledger."""
+    """Incrementally project usage from the native logs bound to Nyanpasu tasks."""
 
     def __init__(self, config: NyanpasuConfig, reader: TranscriptReader):
         self.config = config
         self.reader = reader
         self._lock = Lock()
-        self._cache: dict[Path, LogUsage] = {}
+        self._cache_path = config.state_dir / "model-usage.sqlite3"
+        self._logs: dict[LogKey, LogUsage] = {}
+        self._windows = UsageWindow(24, 3600), UsageWindow(7, DAY), UsageWindow(30, DAY)
+        self._as_of = 0.0
+        self._snapshot: ModelUsageSnapshot | None = None
+        self._expires_at: float | None = None
 
-    async def read(self) -> ModelUsageSnapshot:
+    def _source(self) -> str:
+        # Do not restore a previous installation's session links after replacing the state DB.
+        info = self.reader.db_path.stat()
+        return f"{info.st_dev}:{info.st_ino}"
+
+    def _restore(self) -> ModelUsageSnapshot | None:
+        return read_snapshot(self._cache_path, self._source())
+
+    def _preview(self, snapshot: ModelUsageSnapshot) -> ModelUsageSnapshot:
+        # A restored result can be shown immediately but must be revalidated.
+        stale = self._expires_at is None or monotonic() >= self._expires_at
+        return snapshot.model_copy(update={"stale": stale})
+
+    async def read(self, *, prefer_cached: bool = False) -> ModelUsageSnapshot:
+        previous = self._snapshot
+        if prefer_cached and previous is not None:
+            return self._preview(previous)
+
         async with self._lock:
-            return await to_thread.run_sync(self._read)
+            if prefer_cached:
+                if self._snapshot is None:
+                    self._snapshot = await to_thread.run_sync(self._restore)
+                if self._snapshot is not None:
+                    return self._preview(self._snapshot)
+            # A concurrent request may have completed the same scan while we waited.
+            if self._snapshot is None or self._snapshot is previous or self._expires_at is None:
+                self._snapshot = await to_thread.run_sync(self._read)
+                self._expires_at = monotonic() + SNAPSHOT_TTL
+            return self._snapshot
 
     def _sessions(self) -> dict[str, list[BoundSession]]:
         with self.reader.connect() as conn:
@@ -359,35 +303,37 @@ class ModelUsageReader:
         return sessions
 
     def _read_log(
-        self, path: Path, info: stat_result, root: Path, driver: str, thread_id: str, cutoff: float
+        self,
+        conn: sqlite3.Connection,
+        key: LogKey,
+        session: BoundSession,
+        path: str,
+        info: stat_result,
+        now: float,
     ) -> LogUsage:
         signature = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
-        cached = self._cache.get(path)
-        if cached is not None and cached.signature == signature:
-            return cached
-        total, latest, recent = ModelUsageTotals(), 0.0, []
-        opener = open_rollout(path, root) if driver == "codex" else open_regular_file(root, path.relative_to(root))
-        with opener as stream:
-            if driver == "codex":
-                calls = codex_calls(stream, thread_id)
-            elif driver == "agy":
-                calls = agy_calls(stream)
-            else:
-                calls = claude_calls(stream, thread_id)
-            for call in calls:
-                if (estimate := estimate_api_cost(call.provider, call.model, call.tokens)) is not None:
-                    call = replace(
-                        call, tokens=call.tokens.model_copy(update={"cost_usd": estimate, "priced_calls": 1})
-                    )
-                add_usage(total, call.tokens)
-                latest = max(latest, call.timestamp)
-                if call.timestamp >= cutoff:
-                    recent.append(call)
-        return LogUsage(signature, total, latest, tuple(recent))
+        cached = self._logs.get(key)
+        if cached is not None and cached.signature == signature and now >= self._as_of:
+            return cached if cached.session == session else replace(cached, session=session)
+        total, latest, recent = UsageCounter(), 0.0, []
+        for call in read_log(conn, key, Path(path), signature):
+            if (estimate := estimate_api_cost(call.provider, call.model, call.tokens)) is not None:
+                call.tokens.cost_usd = estimate
+                call.tokens.priced_calls = 1
+            total.add(call.tokens)
+            latest = max(latest, call.timestamp)
+            if call.timestamp >= now - 30 * DAY:
+                recent.append(replace(call, model=redact(call.model)))
+        return LogUsage(signature, session, total, latest, tuple(recent))
 
     def _read(self) -> ModelUsageSnapshot:
+        with usage_cache(self._cache_path) as conn:
+            result = self._refresh(conn)
+            write_snapshot(conn, self._source(), result)
+            return result
+
+    def _refresh(self, conn: sqlite3.Connection) -> ModelUsageSnapshot:
         now = time()
-        day, week, month = windows = UsageWindow(now, 24, 3600), UsageWindow(now, 7, DAY), UsageWindow(now, 30, DAY)
         unavailable = 0
         sources: dict[tuple[Path, str], dict[str, BoundSession]] = defaultdict(dict)
         for name, sessions in self._sessions().items():
@@ -417,43 +363,43 @@ class ModelUsageReader:
                 if existing is None or (session.linked and not existing.linked):
                     group[session.thread_id] = session
 
-        cache: dict[Path, LogUsage] = {}
-        all_time = ModelUsageTotals()
+        logs: dict[LogKey, LogUsage] = {}
+        all_time = UsageCounter()
         latest = 0.0
         for (root, driver), sessions in sources.items():
-            logs = native_logs(root, driver, sessions)
-            unavailable += len(sessions) - len(logs)
-            for thread_id, (path, info) in logs.items():
-                session = sessions[thread_id]
+            files = native_logs(root, driver, sessions)
+            unavailable += len(sessions) - len(files)
+            for thread_id, (path, info) in files.items():
+                key = (str(root), driver, thread_id)
                 try:
-                    usage = self._read_log(path, info, root, driver, thread_id, month.start)
+                    log = self._read_log(conn, key, sessions[thread_id], path, info, now)
                 except (OSError, EOFError, ValueError, zstd.ZstdError):
                     unavailable += 1
                     continue
-                recent = tuple(call for call in usage.recent if call.timestamp >= month.start)
-                cache[path] = usage if recent == usage.recent else replace(usage, recent=recent)
-                latest = max(latest, usage.latest_at)
-                add_usage(all_time, usage.all_time)
-                if not recent:
-                    continue
-                agent = redact(session.agent)
-                session_totals = [(window, ModelUsageTotals()) for window in windows]
-                for call in recent:
-                    model = (session.backend, redact(call.model))
-                    for window, totals in session_totals:
-                        if window.start <= call.timestamp <= now:
-                            window.record_cost(call)
-                            add_usage(totals, call.tokens)
-                            add_usage(window.models[model], call.tokens)
-                for window, totals in session_totals:
-                    if totals.calls:
-                        add_usage(window.total, totals)
-                        add_usage(window.agents[agent], totals)
-                        window.sessions.append((session, totals))
-        self._cache = cache
+                logs[key] = log
+                latest = max(latest, log.latest_at)
+                all_time.add(log.all_time)
+
+        known = self._logs.keys() if self._as_of else set(conn.execute("SELECT root,driver,thread FROM logs"))
+        conn.executemany("DELETE FROM logs WHERE root=? AND driver=? AND thread=?", known - logs.keys())
+        # Only changed sessions and calls crossing a rolling boundary affect the windows.
+        for key, old in self._logs.items():
+            if logs.get(key) is not old or now >= old.next_change:
+                for window in self._windows:
+                    window.adjust(old, self._as_of, -1)
+        for key, log in logs.items():
+            if self._logs.get(key) is not log or now >= log.next_change:
+                if log.next_change:
+                    log.recent = tuple(call for call in log.recent if call.timestamp >= now - 30 * DAY)
+                log.next_change = min(window.adjust(log, now, 1) for window in self._windows)
+        self._logs, self._as_of = logs, now
+        day, week, month = self._windows
         return ModelUsageSnapshot(
             periods=ModelUsagePeriods(
-                last_24h=day.snapshot(), last_7d=week.snapshot(), last_30d=month.snapshot(), all_time=all_time
+                last_24h=day.snapshot(now),
+                last_7d=week.snapshot(now),
+                last_30d=month.snapshot(now),
+                all_time=ModelUsageTotals(**asdict(all_time)),
             ),
             latest_at=latest or None,
             unavailable_sessions=unavailable,

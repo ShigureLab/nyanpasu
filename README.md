@@ -255,6 +255,10 @@ The session list shows root sessions by default; enable **Show subtask sessions*
 
 **Runtime** opens on **Usage**. It shows calls, tokens and estimated API costs for Nyanpasu tasks only. An asterisk marks a partial estimate. The call counts below the estimate show exactly how many calls could be priced. See [Antigravity pricing](DEPENDENCIES/agy.md#estimated-cost) for how compaction is counted.
 
+**Usage** shows the last saved snapshot on entry, including after a service restart. It refreshes in the background after a restart or when the snapshot is at least 30 seconds old. **Refresh** requests an immediate update. The first visit without a cache reads the full history.
+
+The service keeps the snapshot, per-session usage counters, response identifiers and read positions in `$NYANPASU_HOME/model-usage.sqlite3`. The cache excludes conversation text. Updates check task bindings and file metadata, read new complete JSONL records, and update sessions affected by changes or rolling time boundaries. Replaced files and changed compressed archives are read again. Removing the cache while the service is stopped forces a rebuild.
+
 **Backends** shows CPU usage, RAM (RSS) and process counts, including child processes across concurrent instances and history readers. Expand a backend to see each instance's PID and resource usage. CPU is sampled between refreshes, with 100% representing one core. The first observation shows **Sampling…**. RSS is summed across processes and can count shared memory more than once. **Policies** shows execution targets for new tasks. **Diagnostics** lets you filter recent logs by backend and level.
 
 The dashboard frontend is built with Vite+ and managed with pnpm. Use the pnpm

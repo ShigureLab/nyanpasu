@@ -634,6 +634,7 @@ export interface ModelUsageSnapshot {
   periods: ModelUsagePeriods;
   latest_at: number | null;
   unavailable_sessions: number;
+  stale: boolean;
   by_model: ModelUsageByModel[];
   top_sessions: ModelUsageBySession[];
   [k: string]: unknown;

@@ -723,13 +723,14 @@ test.describe('model usage with a Chinese browser locale', () => {
       top_sessions: [session],
     };
     let requests = 0;
-    await page.route('**/api/model-usage', (route) => {
+    await page.route('**/api/model-usage*', (route) => {
       requests++;
       return route.fulfill({
         json: {
           periods: { last_24h: day, last_7d: week, last_30d: month, all_time: usage },
           latest_at: 1789344200,
           unavailable_sessions: 0,
+          stale: false,
         },
       });
     });
@@ -817,6 +818,49 @@ test.describe('model usage with a Chinese browser locale', () => {
   });
 });
 
+test('usage keeps the cached snapshot visible while refreshing and on failure', async ({
+  page,
+  request,
+}) => {
+  const snapshot = await (await request.get('/api/model-usage')).json();
+  const day = snapshot.periods.last_24h;
+  await page.route('**/api/model-usage?prefer_cached=true', (route) =>
+    route.fulfill({ json: { ...snapshot, stale: true } }),
+  );
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route('**/api/model-usage', async (route) => {
+    await pending;
+    await route.fulfill({ status: 503 });
+  });
+  await page.goto('/dashboard?view=runtime');
+  const panel = page.getByRole('region', { name: 'Model usage' });
+  const calls = panel.locator('.runtime-usage-metrics div').filter({ hasText: 'Model calls' });
+  try {
+    await expect(panel.getByRole('status')).toContainText('Refreshing usage');
+    await expect(calls).toContainText(String(day.calls));
+    await expect(panel.getByText('Reading native session usage…')).toHaveCount(0);
+  } finally {
+    release();
+  }
+  await expect(panel).toContainText('Could not refresh usage');
+  await expect(calls).toContainText(String(day.calls));
+  await page.route('**/api/model-usage', (route) =>
+    route.fulfill({
+      json: {
+        ...snapshot,
+        periods: { ...snapshot.periods, last_24h: { ...day, calls: 123 } },
+      },
+    }),
+  );
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect(calls).toContainText('123');
+  await expect(panel).not.toContainText('Showing data through');
+  await expect(panel).not.toContainText('Could not refresh usage');
+});
+
 test('runtime loads only the selected section and restores usage filters on mobile', async ({
   page,
 }) => {
@@ -854,6 +898,7 @@ test('runtime loads only the selected section and restores usage filters on mobi
   await expect(page.getByLabel('Diagnostic backend')).toBeVisible();
   expect(await fits()).toBe(true);
   expect(requests.filter((path) => path === '/api/model-usage')).toHaveLength(1);
+  expect(requests).not.toContain('/api/sessions');
   expect(requests.some((path) => path.includes('quota'))).toBe(false);
 
   await page.goBack();
@@ -864,6 +909,8 @@ test('runtime loads only the selected section and restores usage filters on mobi
     'aria-pressed',
     'true',
   );
+  await page.getByRole('navigation', { name: 'Main navigation' }).getByText('Sessions').click();
+  await expect.poll(() => requests.includes('/api/sessions')).toBe(true);
 });
 
 test('runtime shows all backend process resources and refreshes sampled CPU', async ({ page }) => {

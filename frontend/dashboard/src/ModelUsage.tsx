@@ -7,6 +7,11 @@ import { Cost, UsageCostChart, coverage } from './UsageCostChart';
 const count = new Intl.NumberFormat('en-US');
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
 const percent = new Intl.NumberFormat('en-US', { style: 'percent', maximumFractionDigits: 1 });
+const usagePath = '/api/model-usage';
+const preview = {
+  path: query(usagePath, { prefer_cached: true }),
+  stale: (data: ModelUsageSnapshot) => data.stale,
+};
 const periods = [
   { key: 'last_24h', short: '24h', label: 'Last 24 hours' },
   { key: 'last_7d', short: '7d', label: 'Last 7 days' },
@@ -135,7 +140,7 @@ export function ModelUsage({
   live: boolean;
   refresh: number;
 }) {
-  const { data, error } = useResource<ModelUsageSnapshot>('/api/model-usage', live, refresh, 30000);
+  const { data, error, loading } = useResource(usagePath, live, refresh, 30000, preview);
   const period = periods.find((item) => item.short === selection.get('period')) ?? periods[0];
   const dimension = dimensions.find((item) => item.key === selection.get('group')) ?? dimensions[0];
   const current = data?.periods[period.key];
@@ -163,7 +168,19 @@ export function ModelUsage({
           ))}
         </div>
       </div>
-      {error && <p className="notice error">Model usage is temporarily unavailable.</p>}
+      {error && (
+        <p className="notice error">
+          {data
+            ? 'Could not refresh usage. Showing the last snapshot.'
+            : 'Model usage is temporarily unavailable.'}
+        </p>
+      )}
+      {data?.stale && (
+        <p className="subtle" role="status">
+          {loading && 'Refreshing usage… '}Showing data through{' '}
+          <Time value={data.periods.last_24h.cost_buckets.at(-1)?.end_at} />
+        </p>
+      )}
       {!data && !error && (
         <p className="empty" role="status">
           Reading native session usage…
