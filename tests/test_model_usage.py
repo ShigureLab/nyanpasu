@@ -15,6 +15,7 @@ from nyanpasu.targets import ExecutionOverride
 from nyanpasu.transcript.codex import zstd
 from nyanpasu.transcript.models import ModelUsageTotals
 from nyanpasu.transcript.pricing import estimate_api_cost
+from nyanpasu.transcript.usage import agy_calls
 from nyanpasu.web import create_app
 from tests.claude_source import SESSION, write_session
 
@@ -236,6 +237,28 @@ async def test_model_usage_reads_native_history_and_refreshes(tmp_path: Path, mo
         assert shifted["calls"] == 2
         assert shifted["cost_usd"] == pytest.approx(0.000176)
         assert shifted["cost_buckets"][-1]["cost_usd"] == pytest.approx(shifted["cost_usd"])
+
+
+def test_agy_compaction_uses_the_preceding_planner_model_when_missing():
+    def step(kind: str, **fields) -> bytes:
+        record = {"type": kind, "created_at": "2026-12-15T15:01:32Z", "input_tokens": 100, **fields}
+        return (json.dumps(record) + "\n").encode()
+
+    neon, carbon = "gemini-4-neon-xhigh", "gemini-4-carbon-high"
+    steps = [
+        step("CHECKPOINT"),
+        step("PLANNER_RESPONSE", model=neon),
+        step("CHECKPOINT", cache_read_tokens=20, output_tokens=5),
+        step("CHECKPOINT", model=carbon),
+        step("CHECKPOINT"),
+        step("PLANNER_RESPONSE", model=carbon),
+        step("CHECKPOINT"),
+        step("PLANNER_RESPONSE"),
+    ]
+    calls = list(agy_calls(steps))
+    assert [call.model for call in calls] == [None, neon, neon, carbon, neon, carbon, carbon, None]
+    checkpoint = calls[2]
+    assert estimate_api_cost(checkpoint.provider, checkpoint.model, checkpoint.tokens) == pytest.approx(0.000378)
 
 
 def test_estimated_api_cost_uses_provider_rates_and_openai_prompt_size():

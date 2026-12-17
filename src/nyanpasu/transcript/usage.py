@@ -180,15 +180,23 @@ def claude_calls(lines: Iterable[bytes], thread_id: str) -> Iterable[Call]:
 
 
 def agy_calls(lines: Iterable[bytes]) -> Iterator[Call]:
-    # Per-step usage excludes cache reads from input and includes thinking in output.
+    planner_model = None
     for record in records(lines, AGY_USAGE):
-        if record.get("type") not in {"PLANNER_RESPONSE", "CHECKPOINT"}:
+        kind = record.get("type")
+        if kind not in {"PLANNER_RESPONSE", "CHECKPOINT"}:
             continue
+        model = record.get("model")
+        model = model if isinstance(model, str) and model else None
+        if kind == "PLANNER_RESPONSE":
+            planner_model = model
+        elif model is None:
+            # AGY records compaction tokens without a model. Estimate at the preceding planner's rate.
+            model = planner_model
+        # Per-step usage excludes cache reads from input and includes thinking in output.
         read = number(record, "cache_read_tokens")
         tokens = token_use(number(record, "input_tokens") + read, read, 0, number(record, "output_tokens"))
         if tokens.input_tokens or tokens.output_tokens:
-            model = record.get("model")
-            yield Call(call_time(record, "created_at"), model if isinstance(model, str) else None, tokens, "agy")
+            yield Call(call_time(record, "created_at"), model, tokens, "agy")
 
 
 def add_cost(totals: ModelUsageCost, addition: ModelUsageCost) -> None:
