@@ -62,9 +62,15 @@ turn_timeout_seconds = 3600
 # Each kind resolves backend/model/reasoning independently at admission.
 # Requests may override these fields; already queued work keeps its target.
 [tasks.kinds."github_reviewer.review".execution]
-backend = "claude"
-# model = "your-review-model"
-# reasoning = "high"
+backend = "agy"
+model = "gemini-4-neon"
+reasoning = "xhigh"
+
+# Omit this kind to disable paired review.
+[tasks.kinds."github_reviewer.correctness-review".execution]
+backend = "codex"
+model = "gpt-6.3-astra"
+reasoning = "medium"
 
 [tasks.kinds."github_reviewer.independent-design".execution]
 backend = "codex"

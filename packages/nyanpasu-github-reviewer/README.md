@@ -52,7 +52,13 @@ required = false
 
 Route reviews with `tasks.kinds."github_reviewer.review".execution` and configure the named backend under `backends.<name>`; see [runtime configuration](../../README.md#runtime-configuration). Install the reviewer skills for every selected CLI through its [native session home](../../README.md#native-session-homes). Agent credentials belong under `backends.<name>.process.env` or `process.pass_env`. Newly admitted reviews use the current routing; queued or interrupted reviews retain their admitted target. Previous sessions remain available in history.
 
-Reviews use the repository's configured memory audience; the default reads public source summaries plus that repository's shared audience and contributes only to the shared audience. Independent-design children have memory disabled. Their default kind is `github_reviewer.independent-design`, which can select a different backend/model from the parent. See [background memory](../../README.md#background-memory) for access controls, extraction, and consolidation.
+Reviews use the repository's configured memory audience. The default reads public source summaries plus that repository's shared audience and contributes only to the shared audience. Independent-design and correctness-review children have memory disabled. See [background memory](../../README.md#background-memory) for access controls, extraction, and consolidation.
+
+### Paired review
+
+Configure `tasks.kinds."github_reviewer.correctness-review".execution` to enable paired review. The [example](../../examples/config.toml) pairs a Neon xhigh parent with an Astra medium child. Omit the child kind for solo review.
+
+For a new or changed review range, the parent is instructed to start one independent correctness check and examine the scope of the change before reading its result. Both use the same pinned head and verified starting revision. The parent checks the evidence and publishes the combined review. CI-only events and follow-ups on an already verified head skip the pair. The Nyanpasu session tree shows the child as **Correctness review**.
 
 ## GitHub Next Projections
 
@@ -153,6 +159,7 @@ Child roles are supplied by the plugin. Omit `developer_instructions` in reviewe
 | Investigator, including custom purposes                           | A self-contained `prompt`; `inputs.review_files`                                                                            | The prompt plus the pinned comparison range, owned paths and path encoding                                                      |
 | `redundancy-review`, `convention-review`, `startup-mode-contract` | A focused maintenance question in `prompt`; `inputs.review_files`; omit `kind`                                              | The investigator role, shared maintenance criteria and pinned assignment                                                        |
 | `test-audit`                                                      | A concrete test-quality question in `prompt`; `inputs.review_files`                                                         | The prompt and pinned assignment, under the fixed test-review role                                                              |
+| `correctness-review`                                              | Requirements and sources in `prompt` only                                                                                   | All pinned PR files and the current review range in an independent worktree                                                     |
 | `codenip`                                                         | Reviewed range and relevant requirements in `prompt`, `inputs.review_files` and optional `inputs.pr_body`                   | Installed Codenip index and pinned assignment on the Sol coordinator route                                                      |
 | `codenip-rule`                                                    | A focused question in `prompt`; coordinator supplies `inputs.rule` and `inputs.review_files`                                | A single installed rule and pinned assignment on the Luna worker route                                                          |
 | `independent-design`                                              | `inputs.review_files` for assignment; `reason`, sourced `requirements`, and optional `constraints`, `non_goals`, `unknowns` | Base snapshot and structured design inputs only; the required caller `prompt`, author paths and head metadata are not forwarded |

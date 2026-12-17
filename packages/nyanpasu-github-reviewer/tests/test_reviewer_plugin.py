@@ -12,7 +12,7 @@ from nyanpasu_memory.knowledge import KnowledgePoint
 from nyanpasu_memory.store import KnowledgeBatch
 from test_github_events import issue_comment_payload, pr_payload, pull_request_review_payload, review_comment_payload
 
-from nyanpasu.config import CodexBackendConfig, MemoryAgentConfig, ModelSettings, NyanpasuConfig
+from nyanpasu.config import CodexBackendConfig, MemoryAgentConfig, ModelSettings, NyanpasuConfig, TaskPolicy
 from nyanpasu.control_tools import EmptyInput
 from nyanpasu.models import AgentContext, AgentTask, TaskAction
 from nyanpasu.store import StateStore
@@ -131,6 +131,35 @@ async def test_preparation_uses_current_pr_head_for_merged_events(tmp_path: Path
         'Powered by <a href="https://github.com/ShigureLab/nyanpasu">Nyanpasu</a> with runtime-model high'
         in prepared.developer_instructions
     )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "enabled,files,previous,paired",
+    [
+        (False, ("a.py",), None, False),
+        (True, (), None, False),
+        (True, ("a.py",), None, True),
+        (True, ("a.py",), "head-a", True),
+        (True, ("a.py",), "head-b", False),
+    ],
+)
+async def test_paired_review_only_for_configured_new_ranges(tmp_path, monkeypatch, enabled, files, previous, paired):
+    plugin = _plugin(tmp_path)
+    if enabled:
+        assert plugin.runtime is not None
+        plugin.runtime.config.tasks.kinds["github_reviewer.correctness-review"] = TaskPolicy()
+    _stub_github(monkeypatch, files=files)
+    if previous:
+        module = importlib.import_module("nyanpasu_github_reviewer.plugin")
+        monkeypatch.setattr(module, "read_review_dashboard", lambda *args: {"data": {}})
+        delta = {"previous_source": {"head_sha": previous}, "open_findings": []}
+        monkeypatch.setattr(module, "build_review_delta", lambda *args: delta)
+
+    prepared = await plugin.prepare_task(_task(plugin, "synchronize", "head-b"), (), None)
+
+    assert ("correctness-review" in prepared.prompt) is paired
+    assert prepared.metadata["review_from_sha"] == ("head-a" if previous == "head-a" else "base-a")
 
 
 @pytest.mark.anyio
@@ -618,6 +647,8 @@ def test_explicit_review_requests_on_same_head_remain_admissible(tmp_path, monke
 
 def test_requested_perspective_rechecks_active_users_and_reopens_same_head(tmp_path, monkeypatch):
     plugin = _plugin(tmp_path)
+    assert plugin.runtime is not None
+    plugin.runtime.config.tasks.kinds["github_reviewer.correctness-review"] = TaskPolicy()
     raw = _pr_payload("review_requested", "head-b") | {"requested_reviewer": {"login": "ada"}}
     event = parse_github_event("pull_request", "new-perspective", raw, agent_login="review-bot")
     task = _admit(plugin, plugin.event_to_task(event))
@@ -625,6 +656,7 @@ def test_requested_perspective_rechecks_active_users_and_reopens_same_head(tmp_p
     module = importlib.import_module("nyanpasu_github_reviewer.plugin")
     _stub_github(
         monkeypatch,
+        files=("a.py",),
         labels=[],
         user={"login": "author"},
         requested_reviewers=[
@@ -644,6 +676,7 @@ def test_requested_perspective_rechecks_active_users_and_reopens_same_head(tmp_p
     assert prepared.metadata["reviewer_scope"]["requested"] == ["Ada", "Lin"]
     assert prepared.metadata["pull_request_author"] == "author"
     assert "Ada, Lin" in prepared.prompt and "unchanged head" in prepared.prompt
+    assert "correctness-review" not in prepared.prompt
     assert "Never speak for them" in prepared.prompt and "This range was reviewed" not in prepared.prompt
     assert prepared.metadata["review_from_sha"] == "base-a"
     _stub_github(monkeypatch, labels=[], requested_reviewers=[{"login": "Lin"}])

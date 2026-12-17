@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import json
 import os
 import subprocess
 from unittest.mock import Mock
@@ -295,6 +296,72 @@ def test_non_utf8_inventory_paths_survive_persistence_without_collisions(tmp_pat
     assert recovered.metadata == task.metadata
     for item in recovered.metadata["review_inventory"]["files"]:
         assert (repo / os.fsdecode(unquote_to_bytes(item["path"]))).is_file()
+
+
+@pytest.mark.anyio
+async def test_correctness_review_returns_independent_evidence_to_the_same_parent(tmp_path):
+    task, git, _, _ = scoped_task(tmp_path)
+    config = _config(tmp_path, concurrency=1)
+    config = config.model_copy(update={"memory": config.memory.model_copy(update={"enabled": True})})
+    kind = "github_reviewer.correctness-review"
+    config.tasks.kinds[kind] = TaskPolicy(execution={"model": "gpt-6.3-astra", "reasoning": "medium"})
+    inventory = build_inventory(config, task)
+    previous = git("rev-parse", "HEAD^")
+    task = task.model_copy(
+        update={
+            "kind": "github_reviewer.review",
+            "memory": MemoryAccess(("public",), "public"),
+            "metadata": {**task.metadata, "review_inventory": inventory, "review_from_sha": previous},
+        }
+    )
+    request = {
+        "request_key": "correctness-review",
+        "purpose": "correctness-review",
+        "prompt": "Check the contract",
+        "kind": task.kind,
+        "execution": {"model": "parent-model"},
+    }
+    evidence = "The caller loses the original value."
+
+    class Backend(FakeCodex):
+        async def run_turn(self, **kwargs):
+            result = await super().run_turn(**kwargs)
+            if kwargs["prompt"] == task.prompt:
+                child = await agent.control.dispatch(task.task_id, "create", request)
+                retry = await agent.control.dispatch(task.task_id, "create", request)
+                assert retry["task_id"] == child["task_id"]
+                await agent.control.dispatch(task.task_id, "await", {"task_ids": [child["task_id"]]})
+            elif kwargs["prompt"].startswith(request["prompt"]):
+                (child,) = agent.store.subtasks(task.task_id)
+                await agent.control.dispatch(child.task_id, "complete", {"summary": evidence})
+            return result
+
+    backend = Backend()
+    agent = AgentService(
+        config, worktrees=FakeWorktrees(tmp_path / "worktrees"), backends=fake_backends(config, backend)
+    )
+    plugin = GitHubReviewerPlugin()
+    plugin.runtime = WebPluginRuntime(config=config, app=None, agent=agent)
+    plugin.state_store = agent.store
+    agent.add_subtask_preparer(plugin.id, plugin.prepare_subtask)
+    try:
+        await asyncio.wait_for(agent.run_now(task), 5)
+        assert agent.store.task_request(task.task_id).memory.read_domains
+        (record,) = agent.store.subtasks(task.task_id)
+        child = agent.store.task_request(record.task_id)
+        assert child.kind == kind and child.execution == config.resolve_execution(kind)
+        assert child.workspace is not None
+        assert child.workspace.revision == inventory["head_sha"]
+        assert child.memory == MemoryAccess()
+        assignment = json.loads(child.prompt.split("Pinned assignment:\n")[1])
+        assert assignment["review_from_sha"] == previous
+        assert assignment["review_files"] == [item["path"] for item in inventory["files"]]
+        first, worker, resumed = backend.calls
+        assert first[0] != worker[0] and worker[1] is None
+        assert resumed == (first[0], backend.new_session_id)
+        assert evidence in backend.prompts[-1]
+    finally:
+        await agent.shutdown()
 
 
 @pytest.mark.anyio

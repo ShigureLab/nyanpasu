@@ -135,6 +135,7 @@ def build_review_prompt(
     previous_task_head: str | None = None,
     review_delta: dict | None = None,
     requested_reviewers: tuple[str, ...] = (),
+    paired_review: bool = False,
 ) -> str:
     notices = [followup_notice(trigger) for trigger in triggers]
     perspective = any(trigger.kind == "reviewer_perspective" for trigger in triggers)
@@ -161,6 +162,13 @@ def build_review_prompt(
             )
         )
     lines.append(f"Worktree: {worktree}")
+    if paired_review:
+        lines.append(
+            "Paired review: start correctness-review once and assess scope independently (review-workflow.md). "
+            "On return, revisit concerns from both reviews. For each disputed risk, trace one supported configuration "
+            "including defaults. Which check prevents it? Report a reachable failure with its exact conditions "
+            "even if another configuration avoids it."
+        )
     if config.codenip_skill is not None and previous != pr.head_sha:
         lines.append("Codenip enabled (review-workflow.md).")
     if review_delta is not None:

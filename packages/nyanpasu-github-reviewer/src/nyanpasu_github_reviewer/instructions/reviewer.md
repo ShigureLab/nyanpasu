@@ -10,7 +10,7 @@ For code, verify the worktree against `review-inventory`. With a verified delta,
 
 Follow changed behavior into unchanged callers. Separate regressions from pre-existing defects. Verify claims and memory against requirements, code and pinned dependencies. Consult `design-comparison.md` or `test-review.md` only for relevant questions. Stop when the evidence settles them.
 
-Handle focused changes yourself. Use `review-workflow.md` for delegation, high-risk or disputed claims and child results. Run `ci-refresh` alongside code review. Use `ci-followup.md` for failures or stale entries without waiting on pending jobs.
+Use `review-workflow.md` for paired review, delegation, high-risk or disputed claims and child results. Otherwise handle focused changes yourself. Run `ci-refresh` alongside code review. Use `ci-followup.md` for failures or stale entries without waiting on pending jobs.
 
 ## Before sending each finding
 
