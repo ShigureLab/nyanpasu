@@ -1,8 +1,8 @@
-import { useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import type { ModelUsageSnapshot, ModelUsageTotals, ModelUsageWindow } from './api-types';
-import { query, useResource } from './api';
+import { query, useResource, type Navigate } from './api';
 import { Time } from './Time';
-import { Cost, UsageCostChart } from './UsageCostChart';
+import { Cost, UsageCostChart, coverage } from './UsageCostChart';
 
 const count = new Intl.NumberFormat('en-US');
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
@@ -73,6 +73,15 @@ function dimensionRows(usage: ModelUsageWindow, dimension: Dimension): UsageRow[
   }
 }
 
+const usageColumns: [string, (usage: ModelUsageTotals) => ReactNode][] = [
+  ['Est. USD', (usage) => <Cost usage={usage} />],
+  ['Total tokens', (usage) => <Count value={usage.input_tokens + usage.output_tokens} />],
+  ['Calls', (usage) => <Count value={usage.calls} />],
+  ['Input', (usage) => <Count value={usage.input_tokens} />],
+  ['Output', (usage) => <Count value={usage.output_tokens} />],
+  ['Token cache hit', (usage) => rateLabel(rate(usage.cached_input_tokens, usage.input_tokens))],
+];
+
 function UsageTable({
   label,
   dimension,
@@ -88,34 +97,25 @@ function UsageTable({
         <thead>
           <tr>
             <th scope="col">{dimension}</th>
-            <th scope="col">Est. USD</th>
-            <th scope="col">Total tokens</th>
-            <th scope="col">Calls</th>
-            <th scope="col">Input</th>
-            <th scope="col">Output</th>
-            <th scope="col">Token cache hit</th>
+            {usageColumns.map(([name]) => (
+              <th key={name} scope="col">
+                {name}
+              </th>
+            ))}
           </tr>
         </thead>
         <tbody>
           {rows.map(({ key, name, usage }) => (
             <tr key={key}>
               <th scope="row">{name}</th>
-              <td>
-                <Cost usage={usage} />
-              </td>
-              <td>
-                <Count value={usage.input_tokens + usage.output_tokens} />
-              </td>
-              <td>
-                <Count value={usage.calls} />
-              </td>
-              <td>
-                <Count value={usage.input_tokens} />
-              </td>
-              <td>
-                <Count value={usage.output_tokens} />
-              </td>
-              <td>{rateLabel(rate(usage.cached_input_tokens, usage.input_tokens))}</td>
+              {usageColumns.map(([column, render]) => (
+                <td key={column}>
+                  <span className="usage-column-label" aria-hidden="true">
+                    {column}
+                  </span>
+                  {render(usage)}
+                </td>
+              ))}
             </tr>
           ))}
         </tbody>
@@ -124,10 +124,20 @@ function UsageTable({
   );
 }
 
-export function ModelUsage({ live, refresh }: { live: boolean; refresh: number }) {
+export function ModelUsage({
+  selection,
+  navigate,
+  live,
+  refresh,
+}: {
+  selection: URLSearchParams;
+  navigate: Navigate;
+  live: boolean;
+  refresh: number;
+}) {
   const { data, error } = useResource<ModelUsageSnapshot>('/api/model-usage', live, refresh, 30000);
-  const [period, setPeriod] = useState<(typeof periods)[number]>(periods[0]);
-  const [dimension, setDimension] = useState<Dimension>(dimensions[0]);
+  const period = periods.find((item) => item.short === selection.get('period')) ?? periods[0];
+  const dimension = dimensions.find((item) => item.key === selection.get('group')) ?? dimensions[0];
   const current = data?.periods[period.key];
   const rows = current ? dimensionRows(current, dimension) : [];
   const tokenHit = current ? rate(current.cached_input_tokens, current.input_tokens) : null;
@@ -146,7 +156,7 @@ export function ModelUsage({ live, refresh }: { live: boolean; refresh: number }
               key={item.key}
               aria-pressed={period.key === item.key}
               title={item.label}
-              onClick={() => setPeriod(item)}
+              onClick={() => navigate({ period: item.short }, true)}
             >
               {item.short}
             </button>
@@ -168,16 +178,8 @@ export function ModelUsage({ live, refresh }: { live: boolean; refresh: number }
                 <Cost usage={current} />
               </dd>
               <dd>
-                {current.priced_calls > 0 ? (
-                  <>
-                    USD · <Count value={current.priced_calls} /> of <Count value={current.calls} />{' '}
-                    calls priced
-                  </>
-                ) : current.calls ? (
-                  'No matching API rates'
-                ) : (
-                  'No recorded calls'
-                )}
+                {current.priced_calls > 0 && 'USD · '}
+                {coverage(current)}
               </dd>
             </div>
             <div>
@@ -186,32 +188,21 @@ export function ModelUsage({ live, refresh }: { live: boolean; refresh: number }
                 <Count value={current.input_tokens + current.output_tokens} />
               </dd>
               <dd>
-                <Count value={current.output_tokens} /> output tokens
+                <Count value={current.input_tokens} /> in · <Count value={current.output_tokens} />{' '}
+                out
               </dd>
             </div>
             <div>
               <dt>Model calls</dt>
-              <dd className="runtime-usage-value">
-                <Count value={current.calls} />
-              </dd>
-              <dd>
-                <Count value={current.cached_calls} /> reused cache
-              </dd>
-            </div>
-            <div>
-              <dt>Input tokens</dt>
-              <dd className="runtime-usage-value">
-                <Count value={current.input_tokens} />
-              </dd>
-              <dd>
-                <Count value={uncachedInput} /> uncached
-              </dd>
+              <dd className="runtime-usage-value">{count.format(current.calls)}</dd>
+              <dd>{count.format(current.cached_calls)} reused cache</dd>
             </div>
             <div>
               <dt>Token cache hit</dt>
               <dd className="runtime-usage-value">{rateLabel(tokenHit)}</dd>
               <dd>
-                <Count value={current.cached_input_tokens} /> cached input tokens
+                <Count value={current.cached_input_tokens} /> cached ·{' '}
+                <Count value={uncachedInput} /> uncached
               </dd>
               {tokenHit !== null && (
                 <dd>
@@ -232,7 +223,7 @@ export function ModelUsage({ live, refresh }: { live: boolean; refresh: number }
                   type="button"
                   key={item.key}
                   aria-pressed={dimension.key === item.key}
-                  onClick={() => setDimension(item)}
+                  onClick={() => navigate({ group: item.key }, true)}
                 >
                   {item.label}
                 </button>

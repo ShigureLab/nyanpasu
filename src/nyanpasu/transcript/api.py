@@ -12,7 +12,6 @@ from fastapi.responses import Response
 from nyanpasu.presentation import task_execution, task_title
 from nyanpasu.redaction import redact
 from nyanpasu.transcript.models import (
-    AgyQuota,
     ContentPage,
     ModelUsageSnapshot,
     SearchResults,
@@ -26,7 +25,6 @@ from nyanpasu.transcript.models import (
     TranscriptWindow,
 )
 from nyanpasu.transcript.queries import TASKS, CursorError
-from nyanpasu.transcript.quota import AgyQuotaReader
 from nyanpasu.transcript.source import SourceUnavailable
 from nyanpasu.transcript.usage import ModelUsageReader
 
@@ -46,7 +44,6 @@ def dashboard_router(
 ) -> APIRouter:
     router = APIRouter(prefix="/api")
     usage_reader = ModelUsageReader(config, reader)
-    quota_reader = AgyQuotaReader(config)
 
     @router.get("/overview")
     def overview():
@@ -334,9 +331,5 @@ def dashboard_router(
     @router.get("/model-usage", response_model=ModelUsageSnapshot)
     async def model_usage():
         return await usage_reader.read()
-
-    @router.get("/agy-quota", response_model=list[AgyQuota])
-    async def agy_quota():
-        return await quota_reader.read()
 
     return router

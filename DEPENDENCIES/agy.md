@@ -13,11 +13,9 @@ Ordinary tasks use the [Agent Client Protocol server](https://antigravity.google
 
 The adapter was tested with CLI 1.5.31. Keep `$HOME/.gemini` persistent. The Dashboard and memory extraction read `brain/<conversation_id>/.system_generated/logs/transcript_full.jsonl` under `$HOME/.gemini/antigravity-cli`.
 
-## Account quota and estimated cost
+## Estimated cost
 
-**Runtime → Antigravity quota** shows the remaining five-hour and weekly limits for each model group, including reset times when available. These limits cover the entire signed-in account across clients. The Dashboard requests [`agy usage --json`](https://antigravity.google/docs/cli/commands/usage/) separately from task usage. The service caches each result for one minute and shares a single query across backends with identical process settings. Gemini API key users can check their usage in Google AI Studio.
-
-**Model usage** estimates the USD equivalent of recorded Gemini 4 Carbon, Neon and Hydrogen calls using [Gemini Standard API rates](https://aistudio.google.com/docs/pricing). The estimate includes cache reads and thinking tokens. Models without a matching rate remain unpriced. Subscription quota comes directly from the CLI and is independent of these estimates.
+**Runtime → Usage** estimates the USD equivalent of Gemini 4 Carbon, Neon and Hydrogen calls linked to Nyanpasu tasks using [Gemini Standard API rates](https://aistudio.google.com/docs/pricing). The estimate includes cache reads and thinking tokens. When a context compaction record omits the model, Nyanpasu estimates its cost using the preceding planner response's model in the same session. Calls without a known model or matching rate remain unpriced.
 
 ## Configuration
 

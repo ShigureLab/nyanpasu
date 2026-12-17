@@ -650,6 +650,7 @@ test('session metadata, task dates and structured backend diagnostics are visibl
     /^\d{4}-\d{2}-\d{2}T/,
   );
   await page.getByRole('button', { name: 'Runtime', exact: true }).click();
+  await page.getByRole('button', { name: 'Diagnostics', exact: true }).click();
   await expect(page.locator('.diagnostic')).toHaveCount(2);
   await expect(page.locator('.diagnostic').first()).toContainText(
     'Reconnecting after a network interruption',
@@ -711,12 +712,12 @@ test.describe('model usage with a Chinese browser locale', () => {
     };
     const month = {
       ...usage,
-      calls: 20,
+      calls: 9995,
       input_tokens: 12000,
       cached_input_tokens: 6000,
       cost_usd: 12.34,
-      priced_calls: 18,
-      cost_buckets: buckets(30, 86400, 20, 18, 12.34),
+      priced_calls: 9992,
+      cost_buckets: buckets(30, 86400, 9995, 9992, 12.34),
       by_agent: [{ ...usage, agent: 'month-agent' }],
       by_model: [{ ...usage, model: 'month-model', backend: 'codex' }],
       top_sessions: [session],
@@ -780,89 +781,89 @@ test.describe('model usage with a Chinese browser locale', () => {
     await expect(daily).toHaveAttribute('aria-valuemax', '7');
     await expect(daily).toHaveAttribute('aria-valuetext', /\$0\.0012, 4 of 9 calls priced/);
     await expect(table('model')).toContainText('week-model');
-    await expect(calls.getByTitle('10', { exact: true })).toBeVisible();
+    await expect(calls.getByText('10', { exact: true })).toBeVisible();
     await group.getByRole('button', { name: 'Sessions' }).click();
     await expect(range.getByRole('button', { name: '7d' })).toHaveAttribute('aria-pressed', 'true');
     await expect(table('session')).toContainText('demo:week');
     await range.getByRole('button', { name: '30d' }).click();
     await expect(daily).toHaveAttribute('aria-valuemax', '30');
-    await expect(daily).toHaveAttribute('aria-valuetext', /\$12\.34, 18 of 19 calls priced/);
+    await expect(daily).toHaveAttribute('aria-valuetext', /\$12\.34, 9,992 of 9,994 calls priced/);
     await daily.locator('rect').first().hover();
     await expect(daily).toHaveAttribute('aria-valuetext', /\$0\.00, No recorded calls/);
     await expect(range.getByRole('button', { name: '30d' })).toHaveAttribute(
       'aria-pressed',
       'true',
     );
-    await expect(calls.getByTitle('20', { exact: true })).toBeVisible();
+    await expect(calls.getByText('9,995', { exact: true })).toBeVisible();
     await expect(metrics.getByText('12K', { exact: true })).toBeVisible();
-    await expect(metrics.getByTitle('18 of 20 calls priced')).toHaveText('$12.34*');
+    await expect(metrics.getByTitle('9,992 of 9,995 calls priced')).toHaveText('$12.34*');
+    await expect(metrics).toContainText('USD · 9,992 of 9,995 calls priced');
     await expect(panel.getByLabel('Token cache hit rate')).toHaveAttribute('value', '0.5');
     await expect(table('session')).toContainText('demo:transcript');
     await group.getByRole('button', { name: 'Agents' }).click();
     await expect(table('agent')).toContainText('month-agent');
     await group.getByRole('button', { name: 'Sessions' }).click();
     expect(requests).toBe(1);
+    await page.setViewportSize({ width: 320, height: 740 });
+    await expect(
+      table('session').locator('tbody').getByText('Total tokens', { exact: true }),
+    ).toBeVisible();
+    expect(
+      await table('session').evaluate((el) => el.scrollWidth <= el.parentElement!.clientWidth),
+    ).toBe(true);
     await panel.getByRole('link', { name: 'demo:transcript' }).click();
     await expect(page).toHaveURL(/view=sessions&session=fixture-thread/);
     await expect(page.getByRole('tab', { name: 'Conversation', exact: true })).toBeVisible();
   });
 });
 
-test('runtime keeps account quota separate from task usage', async ({ page }) => {
+test('runtime loads only the selected section and restores usage filters on mobile', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const requests: string[] = [];
+  page.on('request', (request) => requests.push(new URL(request.url()).pathname));
   await page.route('**/api/runtime', async (route) => {
     const runtime = await (await route.fetch()).json();
     runtime.backends.google = { ...runtime.backends.codex, driver: 'agy' };
     await route.fulfill({ json: runtime });
   });
-  let checks = 0;
-  await page.route('**/api/agy-quota', (route) => {
-    checks++;
-    return route.fulfill({
-      json: [
-        {
-          backends: ['google', 'review'],
-          checked_at: 1789344200,
-          groups: [
-            {
-              name: 'Gemini Models',
-              buckets: [
-                {
-                  window: 'weekly',
-                  remaining_fraction: 0.9989,
-                  reset_time: '2026-12-22T09:50:22Z',
-                },
-                { window: '5h', remaining_fraction: 0, reset_time: null },
-              ],
-            },
-            {
-              name: 'Claude and GPT models',
-              buckets: [{ window: '5h', remaining_fraction: 1, reset_time: null }],
-            },
-          ],
-        },
-        { backends: ['other'], checked_at: 1789344200, groups: null },
-      ],
-    });
-  });
   await page.goto('/dashboard?view=runtime');
-  const panel = page.getByRole('region', { name: 'Antigravity quota' });
-  await expect(panel).toContainText('google · review');
-  await expect(panel).toContainText('99.89%');
-  await expect(panel.getByLabel('Gemini Models 5h remaining')).toHaveAttribute('value', '0');
-  await expect(panel.getByLabel('Claude and GPT models 5h remaining')).toHaveAttribute(
-    'value',
-    '1',
-  );
-  await expect(panel.locator('.quota-group time')).toHaveAttribute(
-    'datetime',
-    '2026-12-22T09:50:22.000Z',
-  );
-  await expect(panel).toContainText('Quota unavailable');
+  const sections = page.getByRole('navigation', { name: 'Runtime sections' });
+  const tab = (name: string) => sections.getByRole('button', { name });
+  const fits = () =>
+    page.locator('.runtime-view').evaluate((el) => el.scrollWidth <= el.clientWidth);
+  await expect(tab('Usage')).toHaveAttribute('aria-current', 'page');
   await page.getByRole('button', { name: '7d' }).click();
-  await expect(panel).toContainText('99.89%');
-  expect(checks).toBe(1);
-  await page.setViewportSize({ width: 390, height: 844 });
-  expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.getByRole('button', { name: 'Models' }).click();
+  expect(requests).not.toContain('/api/runtime');
+  expect(await fits()).toBe(true);
+
+  await tab('Backends').click();
+  await expect(page.getByRole('article', { name: 'Backend google' })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Model usage' })).toHaveCount(0);
+  expect(await fits()).toBe(true);
+  await tab('Policies').click();
+  await expect(page).toHaveURL(/runtime=policies/);
+  await page.locator('.execution-policies summary').first().click();
+  await expect(page.getByRole('region', { name: 'Configured execution target' })).toContainText(
+    'Turn timeout',
+  );
+  expect(await fits()).toBe(true);
+  await tab('Diagnostics').click();
+  await expect(page.getByLabel('Diagnostic backend')).toBeVisible();
+  expect(await fits()).toBe(true);
+  expect(requests.filter((path) => path === '/api/model-usage')).toHaveLength(1);
+  expect(requests.some((path) => path.includes('quota'))).toBe(false);
+
+  await page.goBack();
+  await expect(tab('Policies')).toHaveAttribute('aria-current', 'page');
+  await tab('Usage').click();
+  await expect(page.getByRole('button', { name: '7d' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Models' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
 });
 
 test('runtime shows all backend process resources and refreshes sampled CPU', async ({ page }) => {
@@ -892,7 +893,7 @@ test('runtime shows all backend process resources and refreshes sampled CPU', as
     };
     await route.fulfill({ response, json: runtime });
   });
-  await page.goto('/dashboard?view=runtime');
+  await page.goto('/dashboard?view=runtime&runtime=backends');
   await page.getByRole('button', { name: '◉ Live', exact: true }).click();
   const codex = page.getByRole('article', { name: 'Backend codex' });
   const claude = page.getByRole('article', { name: 'Backend claude' });
@@ -1192,9 +1193,11 @@ test('mixed execution targets are inspectable without inventing native model met
   );
 
   await page.getByRole('button', { name: 'Runtime', exact: true }).click();
+  await page.getByRole('button', { name: 'Backends', exact: true }).click();
   await expect(page.getByRole('article', { name: 'Backend codex' })).toBeVisible();
   await expect(page.getByRole('article', { name: 'Backend claude' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Task activity' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Policies', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Execution policies' })).toBeVisible();
   await page.getByRole('button', { name: 'Tasks', exact: true }).click();
   await page.getByLabel('Task backend').selectOption('claude');

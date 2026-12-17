@@ -1092,33 +1092,68 @@ dd code {
   border-radius: 8px;
   padding: 22px;
 }
-.runtime-view {
+.full-view.runtime-view {
   max-width: 1440px;
   margin-inline: auto;
+  padding-top: 0;
+  scroll-padding-top: 90px;
+}
+.runtime-heading {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 32px;
+  padding: 22px 0;
+  background: var(--bg);
+}
+.runtime-heading h1 {
+  margin: 0;
+}
+.runtime-heading nav {
+  display: flex;
+  padding: 3px;
+  background: var(--subtle-surface);
+  border-radius: 8px;
+}
+.runtime-heading button {
+  font-size: 13px;
+  padding: 6px 14px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+}
+.runtime-heading button:hover {
+  color: var(--accent);
+}
+.runtime-heading button[aria-current='page'] {
+  color: var(--accent);
+  background: var(--surface);
+  box-shadow: 0 1px 3px #0002;
+}
+.runtime-view dl > div {
+  margin: 0;
 }
 .runtime-overview {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  margin: 24px 0;
-  padding: 18px 0;
-  border-block: 1px solid var(--line);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin: 0 0 16px;
+  font-size: 13px;
 }
 .runtime-overview > div {
-  padding-inline: 24px;
-}
-.runtime-overview > div + div {
-  border-left: 1px solid var(--line);
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
 }
 .runtime-overview dt {
-  color: var(--muted);
   font-size: 12px;
 }
 .runtime-overview dd {
-  margin: 4px 0 0;
-  font-size: 26px;
+  margin: 0;
   font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.3;
 }
 .runtime-section {
   min-width: 0;
@@ -1126,12 +1161,6 @@ dd code {
 }
 .runtime-section > .subtle {
   font-size: 12px;
-}
-.runtime-usage {
-  padding: 16px 20px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
 }
 .runtime-usage-heading,
 .runtime-usage-toolbar,
@@ -1181,7 +1210,7 @@ dd code {
 }
 .runtime-usage-metrics {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: 1.25fr 1fr 1fr 1.2fr;
   gap: 1px;
   margin: 12px 0 0;
   border: 1px solid var(--line);
@@ -1210,29 +1239,9 @@ dd code {
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
-.quota-group {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px 24px;
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
-  color: var(--muted);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
+.runtime-usage-value sup {
+  line-height: 0;
 }
-.quota-group > * {
-  flex: 1 1 200px;
-  min-width: 0;
-}
-.quota-group h3,
-.quota-group strong {
-  margin: 0;
-  color: var(--text);
-  font-size: 15px;
-}
-.quota-group meter,
 .runtime-usage-metrics meter {
   display: block;
   width: 100%;
@@ -1241,7 +1250,7 @@ dd code {
   accent-color: var(--accent);
 }
 .usage-cost-chart {
-  margin: 16px 0;
+  margin: 22px 0;
   color: var(--muted);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
@@ -1293,6 +1302,19 @@ dd code {
 .runtime-usage-table {
   margin-top: 8px;
   overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.usage-column-label {
+  display: none;
+}
+.runtime-usage-table thead th {
+  background: var(--subtle-surface);
+  color: var(--muted);
+}
+.runtime-usage-table tbody tr:hover > * {
+  background: var(--hover);
 }
 .runtime-usage-details h3 {
   margin-bottom: 4px;
@@ -1318,12 +1340,15 @@ dd code {
 }
 .runtime-usage-table th,
 .runtime-usage-table td {
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--line);
+  padding: 8px 14px;
   text-align: right;
   white-space: nowrap;
 }
+.runtime-usage-table tbody tr {
+  border-top: 1px solid var(--line);
+}
 .runtime-usage-table tbody th {
+  min-width: 150px;
   white-space: normal;
   overflow-wrap: anywhere;
   font-weight: 500;
@@ -1335,15 +1360,15 @@ dd code {
   margin-left: 8px;
   color: var(--muted);
 }
+.execution-policies,
 .runtime-backend-list {
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface);
   overflow: hidden;
 }
-.runtime-backend-list article {
-  border-top: 1px solid var(--line);
-}
+.policy-columns,
+.execution-policies summary,
 .runtime-backend-columns,
 .runtime-backend > summary {
   display: grid;
@@ -1352,6 +1377,18 @@ dd code {
   align-items: center;
   padding: 14px 20px;
 }
+.policy-columns,
+.execution-policies summary {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 0.8fr) minmax(0, 1.4fr) 90px 14px;
+  padding-block: 11px;
+  overflow-wrap: anywhere;
+}
+.execution-policies .execution-details {
+  padding: 16px 20px;
+  margin: 0;
+  border-top: 1px solid var(--line);
+}
+.policy-columns,
 .runtime-backend-columns {
   background: var(--subtle-surface);
   color: var(--muted);
@@ -1365,16 +1402,22 @@ dd code {
   gap: 16px;
   text-align: right;
 }
+.execution-policies summary,
 .runtime-backend > summary {
+  color: var(--text);
+  font-size: 13px;
   cursor: pointer;
   list-style: none;
 }
+.execution-policies summary::-webkit-details-marker,
 .runtime-backend > summary::-webkit-details-marker {
   display: none;
 }
+.execution-policies summary:hover,
 .runtime-backend > summary:hover {
   background: var(--hover);
 }
+.execution-policies summary:focus-visible,
 .runtime-backend > summary:focus-visible,
 .runtime-notes > summary:focus-visible {
   outline: 2px solid var(--accent);
@@ -1386,6 +1429,7 @@ dd code {
   overflow-wrap: anywhere;
 }
 .runtime-backend-name small {
+  color: var(--muted);
   font-size: 11px;
 }
 .runtime-backend > summary > .status {
@@ -1414,7 +1458,7 @@ dd code {
 .runtime-chevron {
   display: inline-block;
 }
-.runtime-backend[open] .runtime-chevron {
+.runtime-view details[open] .runtime-chevron {
   transform: rotate(180deg);
 }
 .runtime-backend-detail {
@@ -1496,32 +1540,90 @@ dd code {
   max-width: 100%;
   font-size: 12px;
 }
-@media (max-width: 780px) {
-  .runtime-usage {
-    padding-inline: 12px;
+@media (max-width: 660px) {
+  .runtime-usage-table thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
   }
-  .quota-group h3 {
-    flex-basis: 100%;
+  .runtime-usage-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    padding: 12px;
   }
+  .runtime-usage-table tbody tr:first-child {
+    border: 0;
+  }
+  .runtime-usage-table tbody th {
+    grid-column: 1 / -1;
+    font-weight: 650;
+  }
+  .runtime-usage-table tbody :is(th, td) {
+    padding: 0;
+    white-space: normal;
+    text-align: left;
+  }
+  .usage-column-label {
+    display: block;
+    color: var(--muted);
+    font-size: 10px;
+  }
+}
+@media (max-width: 980px) {
   .runtime-usage-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .runtime-usage-metrics > div:first-child {
-    grid-column: 1 / -1;
+}
+@media (max-width: 780px) {
+  .runtime-view {
+    scroll-padding-top: 120px;
   }
-  .runtime-overview > div {
-    padding-inline: 12px;
+  .runtime-heading {
+    padding-block: 14px;
   }
-  .runtime-overview dt {
-    font-size: 10px;
+  .runtime-heading nav {
+    width: 100%;
   }
-  .runtime-overview dd {
-    font-size: 22px;
+  .runtime-heading button {
+    flex: 1 auto;
+    padding: 7px 2px;
+    font-size: 12px;
   }
+  .runtime-usage-metrics > div {
+    padding: 10px 12px;
+  }
+  .runtime-usage-metrics .runtime-usage-value {
+    font-size: 21px;
+  }
+  .runtime-usage-table th,
+  .runtime-usage-table td {
+    padding-inline: 8px;
+  }
+  .execution-policies summary {
+    grid-template-columns: auto minmax(0, 1fr) auto 12px;
+    gap: 4px 12px;
+    padding: 12px 16px;
+  }
+  .execution-policies summary strong {
+    grid-column: 1 / 4;
+  }
+  .execution-policies summary > span {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .execution-policies summary .runtime-chevron {
+    grid-column: 4;
+    grid-row: 1;
+  }
+  .policy-columns,
   .runtime-backend-columns {
     display: none;
   }
-  .runtime-backend-list article:first-of-type {
+  .execution-policies details:first-of-type,
+  .runtime-backend-list article:first-of-type details {
     border-top: 0;
   }
   .runtime-backend > summary {
@@ -1883,15 +1985,6 @@ dd code {
 }
 .execution-details h3 {
   margin-bottom: 8px;
-}
-.execution-policies details {
-  border: 1px solid var(--line);
-  padding: 12px 16px;
-  margin: 8px 0;
-  background: var(--surface);
-}
-.execution-policies .execution-summary {
-  display: inline;
 }
 .memory-view {
   max-width: 1560px;

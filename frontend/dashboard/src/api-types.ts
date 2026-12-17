@@ -21,7 +21,6 @@ export interface TranscriptContract {
   reviewers: ReviewerPage;
   reviewer_uses: ReviewerUses;
   model_usage: ModelUsageSnapshot;
-  agy_quota: AgyQuota[];
   [k: string]: unknown;
 }
 export interface SessionPage {
@@ -718,25 +717,5 @@ export interface ModelUsageTotals {
   cached_input_tokens: number;
   cache_write_tokens: number;
   output_tokens: number;
-  [k: string]: unknown;
-}
-export interface AgyQuota {
-  backends: string[];
-  checked_at: number;
-  groups: QuotaGroup[] | null;
-  [k: string]: unknown;
-}
-export interface QuotaGroup {
-  name: string;
-  /**
-   * @minItems 1
-   */
-  buckets: [QuotaBucket, ...QuotaBucket[]];
-  [k: string]: unknown;
-}
-export interface QuotaBucket {
-  window: string;
-  remaining_fraction: number;
-  reset_time: string | null;
   [k: string]: unknown;
 }

@@ -27,7 +27,7 @@ function estimatedCost(usage: UsageCost) {
   return usage.calls ? usage.cost_usd : 0;
 }
 
-function coverage(usage: UsageCost) {
+export function coverage(usage: UsageCost) {
   if (!usage.calls) return 'No recorded calls';
   if (!usage.priced_calls) return 'No matching API rates';
   return `${usage.priced_calls.toLocaleString('en-US')} of ${usage.calls.toLocaleString('en-US')} calls priced`;
