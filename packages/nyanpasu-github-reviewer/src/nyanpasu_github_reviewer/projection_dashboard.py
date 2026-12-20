@@ -1,4 +1,4 @@
-"""Apply the current projection snapshot within the parent's revision-checked dashboard update."""
+"""Prepare review fields and let gh-slate apply a revision-checked dashboard update."""
 
 from __future__ import annotations
 
@@ -8,13 +8,12 @@ import hashlib
 import json
 import re
 import tempfile
-from copy import deepcopy
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Self
 from urllib.parse import quote, urlsplit
 
 from nyanpasu_github.gh import GitHubCommandError, gh_json, resolve_branch_sha
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from nyanpasu.control_tools import EmptyInput
 from nyanpasu_github_reviewer.ci_dashboard import _slate
@@ -25,19 +24,32 @@ if TYPE_CHECKING:
 
 
 class ProjectionBoardInput(EmptyInput):
-    data: dict
-    revision: int | None = None
+    data: dict | None = None
+    revision: int | None = Field(default=None, strict=True, ge=1)
+    inventory_id: str | None = None
+    changes: dict | None = None
     preview: bool = False
     summaries: dict[str, Annotated[str, Field(pattern=r"\S")]] = Field(
         default_factory=dict,
         description="Select only useful architecture candidates by ID and explain each in one sentence. Empty omits all.",
     )
 
+    @model_validator(mode="after")
+    def check_mode(self) -> Self:
+        if self.revision is None:
+            if self.data is None or self.changes is not None or self.inventory_id is not None:
+                raise ValueError("Create with complete data only. Updates require the observed revision.")
+        elif self.data is not None or self.changes is None or not self.inventory_id:
+            raise ValueError("Update with revision, inventory_id and changes only.")
+        return self
+
 
 def interface_groups(focus: dict) -> dict | None:
     """Only grouped interfaces can carry projection metadata."""
     groups = focus.get("interfaces", {})
-    if not isinstance(groups, dict) or not all(isinstance(group, dict) for group in groups.values()):
+    if not isinstance(groups, dict) or not all(
+        isinstance(group, dict) and all(isinstance(row, dict) for row in group.values()) for group in groups.values()
+    ):
         return None
     return groups
 
@@ -59,30 +71,76 @@ def selected_diagrams(request: ProjectionBoardInput, results: dict) -> dict[str,
     return diagrams
 
 
-def board_data(request: ProjectionBoardInput, results: dict, urls: dict[str, str]) -> dict:
-    data = deepcopy(request.data)
-    focus = data.setdefault("review_focus", {"interfaces": {}, "similar_prs": None})
-    interfaces = focus.setdefault("interfaces", {})
-    # Rebuild only derived entries. Keep manually reviewed interfaces in the same group.
-    for group, previous in list(interfaces.items()):
-        entries = {key: row for key, row in previous.items() if "projection" not in row}
-        if entries:
-            interfaces[group] = entries
-        else:
-            interfaces.pop(group, None)
-    focus["architecture_projections"] = {
-        key: {"summary": summary, **({"image": urls[key]} if key in urls else {})}
-        for key, summary in request.summaries.items()
-    }
+def board_fields(request: ProjectionBoardInput, source: dict, previous: dict, results: dict) -> dict:
+    """Prepare only the supplied fields and the facts owned by this review."""
+    fields = dict(request.data or request.changes or {})
+    if request.data is not None:
+        if fields.get("source") != source:
+            raise ValueError("dashboard source must match the pinned review inventory")
+    elif "source" in fields:
+        raise ValueError("source is derived from the pinned inventory")
+    fields["source"] = source
+    findings = fields.get("findings", {})
+    if not isinstance(findings, dict) or not all(isinstance(row, dict) for row in findings.values()):
+        raise ValueError("Supply finding fields by ID and retain historical discussions")
+    for key, row in findings.items():
+        old = previous.get("findings", {}).get(key)
+        if old is not None and "url" in row and row["url"] != old["url"]:
+            raise ValueError(f"Keep the original discussion URL for {key}")
+
+    before = previous.get("review_focus", {})
+    focus = fields.get("review_focus", {})
+    if not isinstance(focus, dict) or (request.changes is not None and "architecture_projections" in focus):
+        raise ValueError("Supply review_focus sections and select architecture projections via summaries")
+    groups = interface_groups(focus if "interfaces" in focus else before)
+    if groups is None:
+        raise ValueError("Group review_focus.interfaces by kind and name as in review.schema.json")
+    interfaces = {}
+    for group, rows in groups.items():
+        manual = {key: row for key, row in rows.items() if "projection" not in row}
+        if manual:
+            interfaces[group] = manual
     for name, result in results.items():
         if result["status"] != "changed" or result["section"] == "architecture":
             continue
-        section = result["section"]
         for key, entry in result["entries"].items():
-            interfaces.setdefault(section, {})[key] = {**entry, "projection": name}
-    if "review_focus" not in request.data and not (interfaces or focus.get("architecture_projections")):
-        data.pop("review_focus")
-    return data
+            interfaces.setdefault(result["section"], {})[key] = {**entry, "projection": name}
+
+    if "review_focus" in fields or before or interfaces or request.summaries:
+        focus = {**focus, "interfaces": interfaces}
+        if not before and "review_focus" not in fields:
+            focus["similar_prs"] = None
+        if results or "architecture_projections" in before or "architecture_projections" in focus:
+            focus["architecture_projections"] = {k: {"summary": v} for k, v in request.summaries.items()}
+        fields["review_focus"] = focus
+    return fields
+
+
+def board_patch(previous: dict, fields: dict) -> list[dict]:
+    """Address existing discussions by ID and focus sections by name. gh-slate applies the batch."""
+    patch = []
+
+    def emit(old: dict, updates: dict, *parents: str) -> None:
+        for key, value in updates.items():
+            path = "/" + "/".join(part.replace("~", "~0").replace("/", "~1") for part in (*parents, key))
+            if value is None and key != "similar_prs":
+                if key in old:
+                    patch.append({"op": "remove", "path": path})
+            elif key not in old or old[key] != value:
+                patch.append({"op": "add", "path": path, "value": value})
+
+    for key, value in fields.items():
+        if key == "findings":
+            for fid, row in value.items():
+                if fid in previous[key]:
+                    emit(previous[key][fid], row, key, fid)
+                else:
+                    emit(previous[key], {fid: row}, key)
+        elif key == "review_focus" and key in previous:
+            emit(previous[key], value, key)
+        else:
+            emit(previous, {key: value})
+    return patch
 
 
 def publish_image(assets: ProjectionAssets, repo: str, inventory: dict, name: str, file: Path, env: dict | None) -> str:
@@ -221,10 +279,25 @@ def publish_attachment(pr: PullRequestRef, file: Path, env: dict | None, restric
         return url
 
 
-def apply_board(config: GitHubReviewerConfig, pr: PullRequestRef, revision: int | None, data: dict) -> dict:
-    args = ["--config", str(TEMPLATES_DIR / "boards.toml"), "--profile", "review", "--data", "-"]
-    args.extend(["--mode", "create"] if revision is None else ["--mode", "update", "--if-revision", str(revision)])
-    response = _slate(config, pr, "apply", "--json", *args, input_text=json.dumps(data, ensure_ascii=False))
+def apply_board(
+    config: GitHubReviewerConfig,
+    pr: PullRequestRef,
+    revision: int | None,
+    payload: dict | list[dict],
+    *,
+    preview: bool = False,
+) -> dict:
+    args = ["--config", str(TEMPLATES_DIR / "boards.toml"), "--profile", "review"]
+    if revision is None:
+        args.extend(["--mode", "create", "--data", "-"])
+    else:
+        args.extend(["--patch", "-", "--mode", "update", "--if-revision", str(revision)])
+    if preview:
+        args.extend(["--dry-run", "--diff" if config.can_publish else "--full"])
+    response = _slate(config, pr, "apply", "--json", *args, input_text=json.dumps(payload, ensure_ascii=False))
     if response.returncode:
         raise GitHubCommandError(response.args, response.returncode, response.stdout, response.stderr)
-    return json.loads(response.stdout)
+    result = json.loads(response.stdout)
+    if not config.can_publish:
+        return {"data": result["data"]}
+    return result

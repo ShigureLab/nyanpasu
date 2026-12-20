@@ -127,6 +127,9 @@ async def test_preparation_uses_current_pr_head_for_merged_events(tmp_path: Path
     assert prepared.metadata["pull_request"]["head_sha"] == "head-b"
     assert len(prepared.metadata["triggers"]) == 2
     assert "head-a" not in prepared.prompt
+    assert "review_projections" not in prepared.metadata
+    assert "`review-dashboard`" in prepared.developer_instructions
+    assert next(tool for tool in plugin.task_control_tools() if tool.name == "review-dashboard").available(prepared)
     assert (
         'Powered by <a href="https://github.com/ShigureLab/nyanpasu">Nyanpasu</a> with runtime-model high'
         in prepared.developer_instructions

@@ -14,6 +14,8 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from gh_slate.codec import canonical_json_bytes
+from gh_slate.patching import apply_data_patch
 from jsonschema import validate
 from nyanpasu_github.gh import GitHubCommandError
 
@@ -123,6 +125,10 @@ def board_task(results, **kwargs):
     return task, ProjectionBoardInput(data={"source": source}, **kwargs)
 
 
+def apply_patch(data, patch):
+    return json.loads(canonical_json_bytes(apply_data_patch(data, patch)))
+
+
 def graph_task(tmp_path):
     result = {
         "section": "architecture",
@@ -150,7 +156,7 @@ def test_agent_selects_only_relevant_components_on_each_apply(tmp_path, monkeypa
     module = importlib.import_module("nyanpasu_github_reviewer.plugin")
     render = Mock(return_value=tmp_path / "selected.png")
     upload = Mock(return_value="https://example.com/selected.png")
-    slate = Mock(return_value={"action": "updated"})
+    slate = Mock(return_value={"action": "created", "revision": 1})
     monkeypatch.setattr(module, "render_diagram", render)
     monkeypatch.setattr(module, "publish_attachment", upload)
     monkeypatch.setattr(module, "apply_board", slate)
@@ -194,9 +200,14 @@ def test_agent_selects_only_relevant_components_on_each_apply(tmp_path, monkeypa
         "single": {"summary": notes["single"]},
     }
     board["review_focus"]["architecture"] = ["Manual"]
-    cleared = plugin._projection_board(task, ProjectionBoardInput(data=board, preview=True, summaries={}))
+    monkeypatch.setattr(module, "read_review_dashboard", lambda *_: {"revision": 3, "data": board})
+    cleared = plugin._projection_board(
+        task, ProjectionBoardInput(revision=3, inventory_id=board["source"]["inventory_id"], changes={}, preview=True)
+    )
     assert cleared["preview_assets"] == {}
-    assert cleared["data"]["review_focus"] == {**focus, "architecture": ["Manual"]}
+    assert slate.call_args.kwargs["preview"]
+    updated = apply_patch(board, slate.call_args.args[-1])
+    assert updated["review_focus"] == {**focus, "architecture": ["Manual"]}
     assert render.call_count == upload.call_count == 1
 
 
@@ -255,14 +266,153 @@ def test_publish_projected_board_uses_observed_slate_revision(tmp_path, monkeypa
     monkeypatch.setattr(module, "_has_skip_review_label", Mock(return_value=False))
     url = "https://github.com/user-attachments/assets/003c187e-6490-459e-81b7-21993500ac5a"
     monkeypatch.setattr(module, "publish_attachment", Mock(return_value=url))
-    slate = Mock(return_value=subprocess.CompletedProcess([], 0, '{"action":"updated"}', ""))
+    slate = Mock(return_value=subprocess.CompletedProcess([], 0, '{"action":"updated","revision":13}', ""))
     monkeypatch.setattr(projection_dashboard, "_slate", slate)
     task, request = graph_task(tmp_path)
-    request = request.model_copy(update={"revision": 12})
-    assert plugin._projection_board(task, request) == {"action": "updated"}
+    board = request.data
+    monkeypatch.setattr(module, "read_review_dashboard", lambda *_: {"revision": 12, "data": board})
+    update = ProjectionBoardInput(
+        revision=12, inventory_id=board["source"]["inventory_id"], changes={}, summaries=request.summaries
+    )
+    assert plugin._projection_board(task, update) == {"action": "updated", "revision": 13}
     args, kwargs = slate.call_args
     assert args[2] == "apply" and args[-4:] == ("--mode", "update", "--if-revision", "12")
-    assert json.loads(kwargs["input_text"])["review_focus"]["architecture_projections"]["graph"]["image"] == url
+    assert "--patch" in args and "--data" not in args
+    updated = apply_patch(board, json.loads(kwargs["input_text"]))
+    assert updated["review_focus"]["architecture_projections"]["graph"]["image"] == url
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"revision": 2, "data": {}},
+        {"data": {}, "inventory_id": "x", "revision": 2, "changes": {}},
+        {"inventory_id": "x", "changes": {}},
+        {"revision": 2, "changes": {}},
+        {"revision": 2, "inventory_id": "x", "patch": []},
+        {"revision": True, "inventory_id": "x", "changes": {}},
+    ],
+)
+def test_dashboard_requires_a_single_update_contract(payload):
+    with pytest.raises(ValueError):
+        ProjectionBoardInput.model_validate(payload)
+
+
+@pytest.mark.anyio
+async def test_review_dashboard_without_projections_previews_and_publishes_one_patch(tmp_path, monkeypatch):
+    config = config_for(tmp_path, tmp_path / "definitions")
+    config.repos[REPO] = config.repos[REPO].model_copy(update={"projections": None})
+    plugin = GitHubReviewerPlugin(config)
+    module = importlib.import_module("nyanpasu_github_reviewer.plugin")
+    task, create = board_task({})
+    del task.metadata["review_projections"]
+    tool = next(tool for tool in plugin.task_control_tools() if tool.name == "review-dashboard")
+    assert tool.available(task)
+    assert not tool.available(task.model_copy(update={"spawned_by_task_id": "parent"}))
+    assert not tool.available(task.model_copy(update={"metadata": {**task.metadata, "ci_snapshot": {}}}))
+
+    board = json.loads((TEMPLATES_DIR / "review.example.json").read_text())
+    board["findings"]["a/b~c"] = dict(board["findings"]["F1"], url="https://example.org/other")
+    monkeypatch.setattr(module, "read_review_dashboard", lambda *_: {"revision": 6, "data": board})
+    verify = Mock()
+    monkeypatch.setattr(plugin, "_verify_review", verify)
+    monkeypatch.setattr(module, "_has_skip_review_label", lambda *_: False)
+    slate = Mock(return_value=subprocess.CompletedProcess([], 0, '{"action":"updated","revision":7}', ""))
+    monkeypatch.setattr(projection_dashboard, "_slate", slate)
+    update = {
+        "inventory_id": create.data["source"]["inventory_id"],
+        "revision": 6,
+        "changes": {
+            "findings": {
+                "a/b~c": {"status": "resolved"},
+                "F3": dict(board["findings"]["F1"], url="https://example.org/new"),
+            },
+            "review_focus": {"similar_prs": None, "architecture_diagram": None},
+            "simplification": None,
+            "ci": None,
+        },
+    }
+    preview = await tool.invoke(task, {**update, "preview": True})
+    assert preview["published"] is False and "data" not in preview
+    verify.assert_not_called()
+    assert await tool.invoke(task, update) == {"action": "updated", "revision": 7}
+    verify.assert_called_once_with(task)
+    dry, live = slate.call_args_list
+    assert dry.args == (*live.args, "--dry-run", "--diff")
+    assert "--data" not in live.args and "--patch" in live.args and live.args[-2:] == ("--if-revision", "6")
+    assert dry.kwargs == live.kwargs
+    patch = json.loads(live.kwargs["input_text"])
+    assert {"op": "add", "path": "/findings/a~1b~0c/status", "value": "resolved"} in patch
+    result = apply_patch(board, patch)
+    validate(result, json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
+    assert result["source"] == create.data["source"]
+    assert result["findings"] == {
+        **board["findings"],
+        "a/b~c": {**board["findings"]["a/b~c"], "status": "resolved"},
+        "F3": update["changes"]["findings"]["F3"],
+    }
+    focus = result["review_focus"]
+    assert focus["similar_prs"] is None and "architecture_diagram" not in focus
+    assert focus["interfaces"] == board["review_focus"]["interfaces"]
+    assert "ci" not in result and "simplification" not in result
+
+
+def test_read_only_update_requests_portable_preview_without_publication(tmp_path, monkeypatch):
+    plugin = GitHubReviewerPlugin(config_for(tmp_path, tmp_path / "definitions", dry_run=True))
+    task, create = board_task({})
+    module = importlib.import_module("nyanpasu_github_reviewer.plugin")
+    monkeypatch.setattr(module, "read_review_dashboard", lambda *_: {"revision": 3, "data": create.data})
+    slate = Mock(return_value=subprocess.CompletedProcess([], 0, '{"data":{"summary":"new"}}', ""))
+    monkeypatch.setattr(projection_dashboard, "_slate", slate)
+    update = ProjectionBoardInput(
+        revision=3, inventory_id=create.data["source"]["inventory_id"], changes={"summary": "new"}
+    )
+    assert plugin._projection_board(task, update) == {
+        "published": False,
+        "preview_assets": {},
+        "data": {"summary": "new"},
+    }
+    assert slate.call_args.args[-2:] == ("--dry-run", "--full")
+
+
+def test_dashboard_rejects_stale_or_destructive_changes_before_upload(tmp_path, monkeypatch):
+    plugin = GitHubReviewerPlugin(config_for(tmp_path, tmp_path / "definitions"))
+    module = importlib.import_module("nyanpasu_github_reviewer.plugin")
+    task, create = graph_task(tmp_path)
+    board = {"findings": {"F1": {"url": "https://example.org/old"}}}
+    monkeypatch.setattr(module, "read_review_dashboard", lambda *_: {"revision": 3, "data": board})
+    forbidden = Mock(side_effect=AssertionError("unexpected render or write"))
+    for name in ("render_diagram", "publish_attachment", "apply_board"):
+        monkeypatch.setattr(module, name, forbidden)
+    base = {
+        "revision": 3,
+        "inventory_id": create.data["source"]["inventory_id"],
+        "summaries": create.summaries,
+        "changes": {},
+    }
+    for invalid, message in [
+        ({"revision": 2}, "revision"),
+        ({"inventory_id": "old"}, "inventory_id"),
+        ({"changes": {"source": {}}}, "source"),
+        ({"changes": {"findings": {"F1": None}}}, "finding"),
+        ({"changes": {"findings": {"F1": {"url": "https://example.org/new"}}}}, "discussion"),
+        ({"changes": {"review_focus": {"architecture_projections": {}}}}, "summaries"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            plugin._projection_board(task, ProjectionBoardInput.model_validate(base | invalid))
+    forbidden.assert_not_called()
+
+
+def test_create_uses_full_data_in_create_mode(tmp_path, monkeypatch):
+    plugin = GitHubReviewerPlugin(config_for(tmp_path, tmp_path / "definitions"))
+    task, request = board_task({}, preview=True)
+    slate = Mock(return_value=subprocess.CompletedProcess([], 0, '{"size_bytes":{"visible":42}}', ""))
+    monkeypatch.setattr(projection_dashboard, "_slate", slate)
+    result = plugin._projection_board(task, request)
+    assert not result["published"] and result["size_bytes"]["visible"] == 42
+    args, kwargs = slate.call_args
+    assert args[-6:] == ("--mode", "create", "--data", "-", "--dry-run", "--diff")
+    assert json.loads(kwargs["input_text"]) == request.data
 
 
 def test_attachment_publication_reuses_url_for_same_render_and_target(tmp_path, monkeypatch):
@@ -352,7 +502,7 @@ def test_no_writable_destination_keeps_summary_and_reports_failure(tmp_path, mon
     monkeypatch.setattr(projection_dashboard, "gh_json", api)
     monkeypatch.setattr(plugin, "_verify_review", Mock(return_value={}))
     monkeypatch.setattr(module, "_has_skip_review_label", Mock(return_value=False))
-    slate = Mock(return_value={"action": "updated"})
+    slate = Mock(return_value={"action": "created", "revision": 1})
     monkeypatch.setattr(module, "apply_board", slate)
     task, request = graph_task(tmp_path)
     assert "graph" in plugin._projection_board(task, request)["attachment_warnings"]
@@ -601,8 +751,8 @@ def test_public_declarations_replace_only_derived_rows(section):
     manual = {"change": "手工审查", "url": "https://example.org/source"}
     data = json.loads((TEMPLATES_DIR / "review.example.json").read_text())
     data["review_focus"]["interfaces"] = {section: {"manual": manual, "obsolete": {**manual, "projection": "old"}}}
-    board = projection_dashboard.board_data(
-        ProjectionBoardInput(data=data), {"surface": {**result, "section": section}}, {}
+    board = projection_dashboard.board_fields(
+        ProjectionBoardInput(data=data), data["source"], {}, {"surface": {**result, "section": section}}
     )
     validate(board, json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
     assert board["review_focus"]["interfaces"][section] == {
@@ -613,7 +763,7 @@ def test_public_declarations_replace_only_derived_rows(section):
         },
         "manual": manual,
     }
-    cleared = projection_dashboard.board_data(ProjectionBoardInput(data=board), {}, {})
+    cleared = projection_dashboard.board_fields(ProjectionBoardInput(data=board), board["source"], {}, {})
     assert cleared["review_focus"]["interfaces"][section] == {"manual": manual}
 
 
@@ -707,7 +857,13 @@ async def test_four_pushes_replace_full_pr_projections(tmp_path, monkeypatch, hi
     monkeypatch.setattr(driver, "_fetch_pr", lambda *args: pr)
     dashboard = json.loads((TEMPLATES_DIR / "review.example.json").read_text())
     dashboard["review_focus"] = {"interfaces": {}, "similar_prs": None}
-    monkeypatch.setattr(driver, "read_review_dashboard", lambda *args: {"data": dashboard})
+    monkeypatch.setattr(driver, "read_review_dashboard", lambda *args: {"revision": push, "data": dashboard})
+
+    def preview(config, pr, revision, patch, *, preview):
+        assert preview and revision == push
+        return {"data": apply_patch(dashboard, patch)}
+
+    monkeypatch.setattr(driver, "apply_board", preview)
 
     git("switch", "-c", "feature")
     for push in range(1, 5):
@@ -742,16 +898,18 @@ async def test_four_pushes_replace_full_pr_projections(tmp_path, monkeypatch, hi
         prepared = await plugin.prepare_task(task, (), None)
         observed = await plugin.review_inventory_control(prepared, EmptyInput())
         assert observed["source"]["merge_base_sha"] == base and observed["source"]["head_sha"] == head
-        assert "review-dashboard" in prepared.prompt
+        assert next(tool for tool in plugin.task_control_tools() if tool.name == "review-dashboard").available(prepared)
         assert all(result["status"] != "failed" for result in observed["projections"].values()), observed["projections"]
-        dashboard["source"] = observed["source"]
         selections = {
             key: candidate["summary"]
             for result in observed["projections"].values()
             for key, candidate in result.get("candidates", {}).items()
         }
-        request = ProjectionBoardInput(data=dashboard, summaries=selections)
+        request = ProjectionBoardInput(
+            revision=push, inventory_id=observed["source"]["inventory_id"], changes={}, summaries=selections
+        )
         dashboard = (await plugin.projection_board_control(prepared, request))["data"]
+        assert dashboard["source"] == observed["source"]
         validate(dashboard, json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
         focus = dashboard["review_focus"]
         paths = set(git("diff", "--name-only", base, head).splitlines())
@@ -791,7 +949,7 @@ async def test_four_pushes_replace_full_pr_projections(tmp_path, monkeypatch, hi
     }
     cleanup = await plugin.prepare_task(task, (), None)
     assert "review_projections" in cleanup.metadata
-    dashboard = (await plugin.projection_board_control(cleanup, ProjectionBoardInput(data=dashboard)))["data"]
+    dashboard = (await plugin.projection_board_control(cleanup, request))["data"]
     assert dashboard["review_focus"]["interfaces"] == {}
     unrelated = await plugin.prepare_task(task, (), None)
     assert "review_projections" not in unrelated.metadata

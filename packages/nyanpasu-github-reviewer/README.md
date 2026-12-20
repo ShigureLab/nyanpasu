@@ -256,9 +256,23 @@ GH_TOKEN = { cmd = ["gh", "auth", "token", "--hostname", "github.com", "--user",
 github_login = "your-bot-login"
 ```
 
-The agent follows the skill to read existing slate data, preview changes, publish with the observed revision, and verify the result. The reviewer package ships one `review` profile in [templates/boards.toml](src/nyanpasu_github_reviewer/templates/boards.toml), with a [Jinja template](src/nyanpasu_github_reviewer/templates/review.md.j2), [JSON Schema](src/nyanpasu_github_reviewer/templates/review.schema.json), and [example data](src/nyanpasu_github_reviewer/templates/review.example.json). Each turn supplies the installed profile's absolute path, including resumed sessions; the agent must use it on first creation and reuse the embedded definition on follow-up reviews. A different existing definition is replaced with this profile on the next warranted update. Restart the service after upgrading the reviewer package.
+For code review, use `review-dashboard` for both preview and publication, including repositories without projections. The service uses the bundled [profile](src/nyanpasu_github_reviewer/templates/boards.toml), [template](src/nyanpasu_github_reviewer/templates/review.md.j2) and [schema](src/nyanpasu_github_reviewer/templates/review.schema.json). Create with complete [data](src/nyanpasu_github_reviewer/templates/review.example.json). For updates, pass the observed revision, pinned inventory ID and only the changed fields.
 
-The service reads `view --json status,revision,url,data` so optional sections such as `ci` can be absent. For direct CLI updates, preview the candidate with `apply --dry-run --json --diff` and the observed `--if-revision`. Inspect `markdown_diff` and the `size_bytes` budgets for both `body` and `visible`. After publishing, `state verify --json` distinguishes visible edits (`checks.visible`) from renderer changes (`checks.render`).
+```json
+{
+   "revision": 6,
+   "inventory_id": "<inventory_id from review-inventory>",
+   "changes": {
+      "findings": { "F5": { "status": "resolved" } },
+      "simplification": null
+   },
+   "preview": true
+}
+```
+
+This preserves F5’s discussion and removes the outdated recommendation. Omitted fields remain unchanged except for the pinned source and automatically refreshed projections. Supply new findings in full, existing findings by changed field, and `review_focus` by changed section. Other fields replace their whole value. Use `null` to remove optional fields. For `similar_prs`, `null` means the search was unavailable.
+
+The service reads the verified slate and sends RFC 6902 operations to gh-slate with `--patch` and `--if-revision`. Inspect the preview diff and size budgets, submit without `preview` and verify with `state verify --json`. A conflict requires a fresh read. Dedicated CI follow-ups update only CI and preserve the reviewed source and embedded definition. Restart the service after upgrading the reviewer package.
 
 The template uses gh-slate's `dictsort_natural` filter to display finding IDs in numeric order (`F1`, `F2`, …, `F10`) without changing IDs or canonical thread links, and `md_body` to render dynamic bare HTTP(S) links in summaries, explanations, and evidence. Body links preserve their display text, query, and fragment. Surrounding prose stays escaped, and text in matching backticks stays literal. Finding and rule links use `md_link`, and file paths use `md_code`.
 

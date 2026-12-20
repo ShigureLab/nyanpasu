@@ -38,7 +38,7 @@ def _parent_instructions(config: GitHubReviewerConfig, pr: PullRequestRef) -> st
         f"Write in {config.review_language}. {PUBLIC_WRITING}\n"
         f"Use the guides in `{INSTRUCTIONS_DIR}` as needed. Reuse guidance already in context.\n"
         + (
-            f'Dashboard: gh-slate skill with `--config "{TEMPLATES_DIR / "boards.toml"}" --profile review`.'
+            f"Dashboard templates: `{TEMPLATES_DIR}`. Use the gh-slate skill to inspect and verify."
             if config.can_publish
             else "Read-only. No GitHub writes, including reactions and dashboard updates."
         )
@@ -47,7 +47,8 @@ def _parent_instructions(config: GitHubReviewerConfig, pr: PullRequestRef) -> st
 
 def build_review_instructions(config: GitHubReviewerConfig, pr: PullRequestRef) -> str:
     publication = (
-        "Verify the dashboard before substantive review or review writes (`review-dashboard.md`). "
+        "Verify the dashboard before substantive review or review writes. "
+        "Use `review-dashboard` for every apply (`review-dashboard.md`). "
         "If missing, create and verify it or continue read-only. Apply `review-output.md` for notifications "
         "and run `review-verify` just before submitting. Limit writes to this dashboard, reviews, review comments, "
         "relevant replies and reactions, your own drafts and resolving your verified findings. "

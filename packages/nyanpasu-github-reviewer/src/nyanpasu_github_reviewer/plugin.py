@@ -46,7 +46,8 @@ from nyanpasu_github_reviewer.poller import GitHubEventsPoller
 from nyanpasu_github_reviewer.projection_dashboard import (
     ProjectionBoardInput,
     apply_board,
-    board_data,
+    board_fields,
+    board_patch,
     interface_groups,
     publish_attachment,
     publish_image,
@@ -560,11 +561,15 @@ class GitHubReviewerPlugin:
             ),
             ToolSpec(
                 "review-dashboard",
-                "Apply the complete parent dashboard via gh-slate. Pass the observed revision for updates. "
-                "Only IDs in summaries are displayed from review-inventory.projections.*.candidates.",
+                "Create with complete data. Update with the observed revision, pinned inventory_id and changes "
+                "only (review-dashboard.md). Set preview=true to check before publishing.",
                 ProjectionBoardInput,
                 self.projection_board_control,
-                lambda task: self._root_tool_available(task) and "review_projections" in task.metadata,
+                lambda task: (
+                    self._root_tool_available(task)
+                    and "review_inventory" in task.metadata
+                    and "ci_snapshot" not in task.metadata
+                ),
                 response_timeout=900,  # Cold Chromium renders can take over a minute each.
             ),
             ToolSpec(
@@ -649,14 +654,19 @@ class GitHubReviewerPlugin:
         config = self.config
         pr = PullRequestRef.model_validate(task.metadata["pull_request"])
         inventory = task.metadata["review_inventory"]
-        if request.data.get("source") != review_source(inventory):
-            raise ValueError("dashboard source must match the pinned review inventory")
-        if interface_groups(request.data.get("review_focus", {})) is None:
-            raise ValueError("Group review_focus.interfaces by kind and name as in review.schema.json")
-        results = task.metadata["review_projections"]
+        previous = {}
+        if request.revision is not None:
+            if request.inventory_id != inventory["inventory_id"]:
+                raise ValueError("dashboard inventory_id must match the pinned review inventory")
+            dashboard = read_review_dashboard(config, pr)
+            if dashboard is None or dashboard["revision"] != request.revision:
+                raise ValueError("dashboard revision changed or missing. Read the current dashboard before updating.")
+            previous = dashboard["data"]
+        results = task.metadata.get("review_projections", {})
         settings = config.repos[pr.repo].projections
         diagrams = selected_diagrams(request, results)
-        preview = request.preview or not config.can_publish or settings is None
+        fields = board_fields(request, review_source(inventory), previous, results)
+        preview = request.preview or not config.can_publish
         images = {}
         warnings = {}
         if preview or (settings and settings.assets):
@@ -666,14 +676,6 @@ class GitHubReviewerPlugin:
                 except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
                     warnings[name] = str(exc)
                     logger.warning("Projection render {} for {}#{}: {}", name, pr.repo, pr.number, exc)
-        if preview:
-            filenames = {name: f"{name}.png" for name in images}
-            return {
-                "published": False,
-                "data": board_data(request, results, filenames),
-                "preview_assets": {filenames[name]: str(image) for name, image in images.items()},
-                **({"attachment_warnings": warnings} if warnings else {}),
-            }
 
         def verify() -> None:
             self._verify_review(task)
@@ -681,7 +683,9 @@ class GitHubReviewerPlugin:
                 raise ValueError("review publication skipped by label")
 
         urls = {}
-        if settings and settings.assets and images:
+        if preview:
+            urls = {name: f"{name}.png" for name in images}
+        elif settings and settings.assets and images:
             verify()
             for name, image in images.items():
                 if isinstance(settings.assets, AttachmentAssets):
@@ -694,10 +698,32 @@ class GitHubReviewerPlugin:
                         )
                 else:
                     urls[name] = publish_image(settings.assets, pr.repo, inventory, name, image, config.gh_env)
-        data = board_data(request, results, urls)
-        verify()
-        result = apply_board(config, pr, request.revision, data)
-        return result | {"attachment_warnings": warnings} if warnings else result
+        for name, url in urls.items():
+            fields["review_focus"]["architecture_projections"][name]["image"] = url
+
+        if not config.can_publish and request.revision is None:
+            # Read-only reviews can render a portable draft without a GitHub controller.
+            result = {"data": fields}
+        else:
+            payload = fields if request.revision is None else board_patch(previous, fields)
+            if not preview:
+                verify()
+            result = apply_board(config, pr, request.revision, payload, preview=preview)
+        if preview:
+            result["published"] = False
+            result["preview_assets"] = {urls[name]: str(image) for name, image in images.items()}
+        else:
+            logger.info(
+                "Review dashboard task_id={} pr={} mode={} action={} revision={}",
+                task.task_id,
+                pr.key,
+                "create" if request.revision is None else "patch",
+                result["action"],
+                result["revision"],
+            )
+        if warnings:
+            result["attachment_warnings"] = warnings
+        return result
 
     async def ci_refresh_control(self, task: AgentTask, request: EmptyInput) -> dict:
         pr, snapshot = await asyncio.to_thread(self._refresh_ci, task)
@@ -941,8 +967,6 @@ class GitHubReviewerPlugin:
         )
         if rebuild_interfaces:
             prompt += "\nRebuild review_focus.interfaces using the current review-dashboard.md and review.schema.json."
-        if "review_projections" in metadata:
-            prompt += "\nUse review-dashboard for every dashboard apply this turn (review-dashboard.md)."
         return task.model_copy(
             update={
                 "workspace": workspace,
