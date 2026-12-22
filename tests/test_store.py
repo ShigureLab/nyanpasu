@@ -12,6 +12,7 @@ from nyanpasu.config import NyanpasuConfig
 from nyanpasu.models import AgentContext, AgentTask, TaskAction, TaskRunResult, TaskStatus, WorkspaceRef
 from nyanpasu.store import StateStore
 from nyanpasu.targets import ExecutionOverride
+from tests.schema_v6 import revert_to_v6
 
 
 def _task(
@@ -356,6 +357,7 @@ def test_unsupported_conversation_schema_is_not_modified(tmp_path: Path) -> None
     state.record_task(_task("original"))
     with sqlite3.connect(path) as conn:
         conn.execute("ALTER TABLE task_runs ADD COLUMN result_json TEXT")
+        revert_to_v6(conn)
         conn.execute("ALTER TABLE task_runs DROP COLUMN coalesced_into")
         conn.execute("PRAGMA user_version=0")
         conn.execute(
@@ -385,6 +387,7 @@ def test_upgrade_preserves_existing_tasks_and_turns_and_records_immutable_memory
     state.record_task(original)
     state.bind_task_execution(original.task_id, "thread", "old-turn")
     with sqlite3.connect(path) as conn:
+        revert_to_v6(conn)
         conn.execute("ALTER TABLE task_runs DROP COLUMN retry_count")
         conn.execute("ALTER TABLE task_runs DROP COLUMN retry_at")
         conn.execute("ALTER TABLE task_runs DROP COLUMN wait_mode")
@@ -398,7 +401,7 @@ def test_upgrade_preserves_existing_tasks_and_turns_and_records_immutable_memory
     migrated = StateStore(path)
     assert migrated.task_request(original.task_id) == original
     with sqlite3.connect(path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 7
         assert conn.execute("SELECT task_id,backend,thread_id,turn_id,started_at FROM task_turns").fetchall() == before
         assert conn.execute("SELECT memory_context_json FROM task_turns").fetchall() == [(None,)]
         assert conn.execute("SELECT developer_instructions FROM task_turns").fetchall() == [(None,)]

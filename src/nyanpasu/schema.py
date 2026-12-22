@@ -5,7 +5,33 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     import sqlite3
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
+
+
+def _install_task_history(conn: sqlite3.Connection) -> None:
+    # Observe the same transaction as the scheduler, including bulk cancellations.
+    # A task already in flight has no recorded phases before its next transition.
+    conn.execute("""CREATE TABLE task_transitions (
+        task_id TEXT NOT NULL, at REAL NOT NULL, phase TEXT NOT NULL, wait_for TEXT, wait_mode TEXT
+    )""")
+    conn.execute("CREATE INDEX idx_task_transitions ON task_transitions(task_id)")
+    conn.execute("CREATE INDEX idx_task_session ON task_runs(backend, thread_id) WHERE thread_id IS NOT NULL")
+    conn.execute("CREATE INDEX idx_task_merged ON task_runs(coalesced_into) WHERE coalesced_into IS NOT NULL")
+    conn.execute("""CREATE TRIGGER task_admitted AFTER INSERT ON task_runs
+        BEGIN
+            INSERT INTO task_transitions(task_id, at, phase) VALUES (NEW.task_id, NEW.created_at, NEW.status);
+        END""")
+    conn.execute("""CREATE TRIGGER task_transition AFTER UPDATE OF status ON task_runs
+        WHEN OLD.status <> NEW.status
+        BEGIN
+            INSERT INTO task_transitions VALUES (
+                NEW.task_id, NEW.updated_at,
+                CASE WHEN NEW.status='waiting' AND NEW.retry_at IS NOT NULL THEN 'retry' ELSE NEW.status END,
+                CASE WHEN NEW.status='waiting' THEN NEW.wait_for END,
+                CASE WHEN NEW.status='waiting' THEN NEW.wait_mode END
+            );
+        END""")
+
 
 SUBTASK_DELIVERIES = """
 CREATE TABLE subtask_deliveries (
@@ -123,10 +149,14 @@ def initialize(conn: sqlite3.Connection) -> None:
                 conn.execute("ALTER TABLE task_runs ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0")
                 conn.execute("ALTER TABLE task_runs ADD COLUMN retry_at REAL")
                 version = 6
+            if version == 6:
+                _install_task_history(conn)
+                version = 7
             if version != SCHEMA_VERSION:
                 raise ValueError(f"Unsupported state schema version {version}; expected {SCHEMA_VERSION}")
         else:
             for statement in SCHEMA.split(";"):
                 if statement.strip():
                     conn.execute(statement)
+            _install_task_history(conn)
         conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")

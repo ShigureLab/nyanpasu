@@ -1251,3 +1251,213 @@ test('mixed execution targets are inspectable without inventing native model met
   await page.getByLabel('Task kind').selectOption('memory_consolidation');
   await expect(page.locator('.task-list .task-row')).toHaveCount(1);
 });
+
+test('session profile shares a time axis across descendants and links to the selected stream', async ({
+  page,
+}) => {
+  await page.goto('/dashboard?session=fixture-review-thread');
+  await page.getByRole('tab', { name: 'Profile', exact: true }).click();
+  const panel = page.getByRole('region', { name: 'Session profile' });
+  const rows = panel.locator('button.profile-row');
+  await expect(rows).toHaveCount(4);
+  await expect(rows.nth(0)).toHaveAttribute('aria-pressed', 'true');
+  await expect(rows.nth(0).locator('[data-phase="waiting"]')).toHaveCount(1);
+  await expect(rows.nth(2).locator('.turn-mark')).toHaveCount(1);
+  await expect(rows.nth(3)).toContainText('module-review');
+  await expect(panel.locator('.profile-stats')).toContainText('Peak open subtasks3');
+  await page.reload();
+  await rows.nth(2).click();
+  const details = panel.getByRole('region', { name: 'Stream details' });
+  await expect(details).toContainText('Waiting for children (all) · module-review');
+  await details.getByRole('button', { name: 'Conversation' }).click();
+  await expect(page).toHaveURL(/session=fixture-audit-thread/);
+  await page.goBack();
+  await expect(panel).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 825 });
+  await expect(rows).toHaveCount(4);
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+  ).toBeTruthy();
+  await rows.nth(3).click();
+  await expect(details.getByRole('button', { name: 'Conversation' })).toHaveCount(0);
+  await details.getByRole('button', { name: 'Task details' }).click();
+  await expect(page).toHaveURL(/view=tasks/);
+});
+
+test('vertical swipes over a zoomed profile scroll the streams without changing the time range', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 340 });
+  await page.goto('/dashboard?session=fixture-review-thread&tab=profile');
+  const chart = page.locator('.profile-chart');
+  await chart.getByLabel('Zoom in').click();
+  await chart.evaluate((node) => node.scrollIntoView({ block: 'center' }));
+  await chart.locator('.profile-track').first().hover();
+  const duration = chart.locator('.zoom-controls span');
+  const before = await duration.innerText();
+  await page.mouse.wheel(1, 80);
+  await expect.poll(() => chart.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+  await expect(duration).toHaveText(before);
+  await page.mouse.wheel(0, -80);
+  await expect.poll(() => chart.evaluate((node) => node.scrollTop)).toBe(0);
+  await expect(duration).toHaveText(before);
+});
+
+test('profile keeps a failed round discoverable after a successful follow-up', async ({
+  page,
+  request,
+}) => {
+  const path = '/api/sessions/fixture-thread/profile';
+  const {
+    streams: [last],
+  } = await (await request.get(path)).json();
+  await page.route('**' + path, (route) =>
+    route.fulfill({
+      json: {
+        streams: [
+          {
+            ...last,
+            task_id: 'earlier',
+            title: 'Review',
+            status: 'failed',
+            error: 'Backend exited',
+            inputs: [
+              {
+                label: 'pull_request_opened',
+                at: last.start,
+                route: 'trigger',
+                actor: 'test-author',
+              },
+              {
+                label: 'ci_changed',
+                at: last.start,
+                route: 'steered',
+                source: 'ci_poll',
+                occurred_at: '2026-12-21T00:00:00Z',
+                observed_at: last.start,
+              },
+            ],
+          },
+          { ...last, title: 'CI refresh' },
+        ],
+      },
+    }),
+  );
+  await page.goto('/dashboard?session=fixture-thread&tab=profile');
+  const details = page.getByRole('region', { name: 'Stream details' });
+  await expect(details).toContainText('CI refresh');
+  await page.getByRole('button', { name: '1 failed task · Inspect latest failure' }).click();
+  await expect(details).toContainText('failed');
+  await expect(details).toContainText('Review');
+  await expect(page.locator('.profile-errors button')).toContainText('Backend exited');
+  await expect(page.locator('.failure-mark')).toBeVisible();
+  await expect(page.locator('button.input-row')).toHaveCount(2);
+  await expect(page.locator('button.input-row').first()).toContainText('PR opened @test-author');
+  await expect(page.locator('button.input-row').last()).toContainText('Steered');
+  await page.getByLabel('Profile range').selectOption('all');
+  await expect(page.locator('button.profile-row')).toHaveCount(1);
+  await page.locator('.profile-track').last().hover();
+  await expect(page.locator('.profile-cursor')).toBeVisible();
+});
+
+test('profile links individual events, explains idle intervals and zooms a shared session row', async ({
+  page,
+  request,
+}) => {
+  const path = '/api/sessions/fixture-thread/profile';
+  const {
+    streams: [template],
+  } = await (await request.get(path)).json();
+  const t = template.start;
+  function task(title: string, start: number, end: number) {
+    return {
+      ...template,
+      task_id: title,
+      title,
+      start,
+      end,
+      status: 'completed',
+      turns: [start + 10, start + 50],
+      phases: [{ state: 'running', start, end, waiting_for: [] }],
+      inputs: [
+        {
+          label: title,
+          route: 'trigger',
+          at: start,
+          observed_at: start - 5,
+          occurred_at: new Date((start - 30) * 1000).toISOString(),
+        },
+      ],
+    };
+  }
+  const first = task('Review', t, t + 150);
+  const second = task('Follow-up', t + 350, t + 500);
+  const inputs = [
+    ...first.inputs,
+    { label: 'reviewer_perspective', at: t + 2, route: 'merged', reviewer: 'alice' },
+  ];
+  await page.route('**' + path, (route) =>
+    route.fulfill({ json: { streams: [{ ...first, inputs }, second] } }),
+  );
+  await page.goto('/dashboard?session=fixture-thread&tab=profile');
+  const panel = page.getByRole('region', { name: 'Session profile' });
+  const row = panel.locator('button.profile-row');
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText('2 rounds');
+  await expect(row).toContainText('5m 0s');
+  const details = panel.getByRole('region', { name: 'Stream details' });
+  await row.locator('[data-phase]').first().click();
+  await expect(details).toContainText('Review');
+  await row.locator('[data-phase]').last().click();
+  await expect(details).toContainText('Follow-up');
+  const tooltip = panel.getByRole('tooltip');
+  await row.locator('.turn-mark').first().hover();
+  await expect(tooltip).toContainText('Turn 1 started');
+  await expect(tooltip).toContainText('E1, E2');
+  await panel.locator('.profile-gap').hover();
+  await expect(tooltip).toContainText('No open tasks');
+  await expect(tooltip).toContainText('3m 20s');
+  await expect(tooltip).toContainText('Until observed 25s');
+  await expect(tooltip).toContainText('Until admission 5s');
+  const event = panel.locator('.input-row[data-event="E2"]');
+  await event.hover();
+  await expect(tooltip).toContainText('@alice');
+  await expect(tooltip).toContainText('T1 − 8s');
+  await expect(panel.locator('.event-guide')).toHaveAttribute('data-route', 'merged');
+  const ticks = panel.locator('.event-tick');
+  await expect(ticks).toHaveCount(2);
+  await expect(ticks.first()).toHaveText('2');
+  await ticks.first().click();
+  await expect(ticks.last()).toHaveAttribute('data-events', 'E2');
+  await ticks.last().click();
+  await expect(event).toHaveAttribute('aria-pressed', 'true');
+  await expect(panel.locator('button.input-row[aria-pressed=true]')).toHaveCount(1);
+  await panel.locator('.input-row[data-event="E3"]').click();
+  await expect(ticks).toHaveCount(1);
+  await expect(ticks).toHaveAttribute('data-events', 'E3');
+  await expect(details).toContainText('Follow-up');
+
+  const reset = panel.getByLabel('Reset zoom');
+  await reset.click();
+  const ruler = panel.locator('.profile-ruler div span').first();
+  await expect(ruler).toHaveText('0s');
+  await panel.locator('.profile-gap').hover();
+  await page.keyboard.down('Control');
+  await page.mouse.wheel(0, -120);
+  await page.keyboard.up('Control');
+  await expect(ruler).not.toHaveText('0s');
+  const before = await ruler.textContent();
+  await page.mouse.wheel(60, 0);
+  await expect(ruler).not.toHaveText(before!);
+  await reset.click();
+  await expect(ruler).toHaveText('0s');
+  const axis = (await row.locator('.profile-track').boundingBox())!;
+  await page.mouse.move(axis.x + axis.width * 0.2, axis.y + 14);
+  await page.mouse.down();
+  await page.mouse.move(axis.x + axis.width * 0.6, axis.y + 14, { steps: 4 });
+  await page.mouse.up();
+  await expect(ruler).not.toHaveText('0s');
+  await page.getByLabel('Profile range').selectOption('Review');
+  await expect(ruler).toHaveText('0s');
+  await expect(row.locator('.profile-segment')).toHaveCount(1);
+});

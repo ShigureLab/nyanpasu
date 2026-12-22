@@ -12,6 +12,7 @@ from nyanpasu.agent import AgentService
 from nyanpasu.codex import CodexTurnError
 from nyanpasu.models import SubtaskRequest, TaskAction
 from nyanpasu.store import StateStore
+from tests.schema_v6 import revert_to_v6
 from tests.test_agent import FakeCodex, FakeWorktrees, _config, _task, fake_backends
 from tests.test_codex import RecordingAppServerBackend, _target
 from tests.test_subtask_runtime import wait_status
@@ -268,6 +269,7 @@ def test_v5_migration_preserves_execution_history(tmp_path):
     store.record_task(task)
     store.bind_task_execution("old", "thread", "turn")
     with sqlite3.connect(path) as conn:
+        revert_to_v6(conn)
         conn.execute("ALTER TABLE task_runs DROP COLUMN retry_count")
         conn.execute("ALTER TABLE task_runs DROP COLUMN retry_at")
         conn.execute("PRAGMA user_version=5")

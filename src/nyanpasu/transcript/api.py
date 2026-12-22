@@ -17,6 +17,7 @@ from nyanpasu.transcript.models import (
     SearchResults,
     SessionDetail,
     SessionPage,
+    SessionProfile,
     SessionTaskTree,
     TaskDetail,
     TaskPage,
@@ -24,6 +25,7 @@ from nyanpasu.transcript.models import (
     TranscriptEntry,
     TranscriptWindow,
 )
+from nyanpasu.transcript.profile import session_profile
 from nyanpasu.transcript.queries import TASKS, CursorError
 from nyanpasu.transcript.source import SourceUnavailable
 from nyanpasu.transcript.usage import ModelUsageReader
@@ -82,6 +84,11 @@ def dashboard_router(
     @router.get("/sessions/{session_id}/task-tree", response_model=SessionTaskTree)
     def task_tree(session_id: str, offset: Offset = 0, limit: PageSize = 10):
         return reader.task_tree(session_id, offset, limit)
+
+    @router.get("/sessions/{session_id}/profile", response_model=SessionProfile)
+    def profile(session_id: str):
+        with reader.connect() as conn:
+            return session_profile(conn, session_id)
 
     @router.get("/sessions/{session_id}/prompts", response_model=list[TranscriptEntry])
     async def prompts(session_id: str):

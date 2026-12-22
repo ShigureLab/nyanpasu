@@ -13,6 +13,7 @@ import { Download } from './Download';
 import { openTask, SessionTasks } from './SessionTasks';
 import { SessionDetails } from './SessionDetails';
 import { Prompts } from './Prompts';
+import { Profile } from './Profile';
 import {
   applyChanges,
   type TranscriptState,
@@ -27,6 +28,7 @@ const tabs = [
   { id: 'conversation', label: 'Conversation' },
   { id: 'prompts', label: 'Prompts' },
   { id: 'details', label: 'Session details' },
+  { id: 'profile', label: 'Profile' },
   { id: 'subtasks', label: 'Sub tasks' },
 ] as const;
 
@@ -375,6 +377,18 @@ export function Transcript({
         tabIndex={0}
       >
         <SessionDetails detail={detail.data} session={session} navigate={navigate} />
+      </div>
+      <div
+        role="tabpanel"
+        id="session-panel-profile"
+        aria-labelledby="session-tab-profile"
+        className="session-panel session-information"
+        hidden={tab !== 'profile'}
+        tabIndex={0}
+      >
+        {tab === 'profile' && (
+          <Profile session={session} live={live} refresh={refresh} navigate={navigate} />
+        )}
       </div>
       <div
         role="tabpanel"

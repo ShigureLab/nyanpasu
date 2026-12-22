@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Literal
+
 from nyanpasu_memory.knowledge import Knowledge
 from nyanpasu_memory.reviewers import ReviewerProfile
 from nyanpasu_memory.store import MemorySource
@@ -278,6 +280,43 @@ class SessionTaskTree(ContractModel):
     has_more: bool
 
 
+class TaskPhase(ContractModel):
+    start: float
+    end: float
+    state: Literal["queued", "setup", "running", "waiting", "retry", "untracked"]
+    waiting_for: list[str] = Field(default_factory=list)
+    wait_mode: str | None = None
+
+
+class ProfileInput(ContractModel):
+    at: float
+    label: str
+    route: Literal["trigger", "merged", "steered"]
+    actor: str | None
+    reviewer: str | None
+    source: str | None
+    occurred_at: str | None
+    observed_at: float | None
+
+
+class ProfileStream(TaskLink):
+    parent_id: str | None
+    backend: str
+    model: str | None
+    status: str
+    revision: str | None
+    start: float
+    end: float
+    phases: list[TaskPhase]
+    turns: list[float]
+    inputs: list[ProfileInput]
+    error: str | None
+
+
+class SessionProfile(ContractModel):
+    streams: list[ProfileStream]
+
+
 class SearchHit(ContractModel):
     entry_id: str
     task_id: str | None
@@ -452,6 +491,7 @@ class TranscriptContract(ContractModel):
     window: TranscriptWindow
     changes: TranscriptChanges
     task_tree: SessionTaskTree
+    profile: SessionProfile
     search: SearchResults
     content: ContentPage
     memory: MemoryPage

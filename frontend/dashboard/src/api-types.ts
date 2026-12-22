@@ -13,6 +13,7 @@ export interface TranscriptContract {
   window: TranscriptWindow;
   changes: TranscriptChanges;
   task_tree: SessionTaskTree;
+  profile: SessionProfile;
   search: SearchResults;
   content: ContentPage;
   memory: MemoryPage;
@@ -302,6 +303,46 @@ export interface TaskArtifact {
   name: string;
   sha256: string;
   bytes: number;
+  [k: string]: unknown;
+}
+export interface SessionProfile {
+  streams: ProfileStream[];
+  [k: string]: unknown;
+}
+export interface ProfileStream {
+  task_id: string;
+  session_id: string | null;
+  title: string;
+  parent_id: string | null;
+  backend: string;
+  model: string | null;
+  status: string;
+  revision: string | null;
+  start: number;
+  end: number;
+  phases: TaskPhase[];
+  turns: number[];
+  inputs: ProfileInput[];
+  error: string | null;
+  [k: string]: unknown;
+}
+export interface TaskPhase {
+  start: number;
+  end: number;
+  state: 'queued' | 'setup' | 'running' | 'waiting' | 'retry' | 'untracked';
+  waiting_for: string[];
+  wait_mode: string | null;
+  [k: string]: unknown;
+}
+export interface ProfileInput {
+  at: number;
+  label: string;
+  route: 'trigger' | 'merged' | 'steered';
+  actor: string | null;
+  reviewer: string | null;
+  source: string | null;
+  occurred_at: string | null;
+  observed_at: number | null;
   [k: string]: unknown;
 }
 export interface SearchResults {

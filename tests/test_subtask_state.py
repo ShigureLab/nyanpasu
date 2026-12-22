@@ -16,6 +16,7 @@ from nyanpasu.models import (
     WorkspaceRef,
 )
 from nyanpasu.store import StateStore
+from tests.schema_v6 import revert_to_v6
 
 CONFIG = NyanpasuConfig()
 
@@ -305,6 +306,7 @@ def test_v4_upgrade_preserves_wait_and_pending_continuation(tmp_path):
     store.wait_for_subtasks(parent.task_id, [child.task_id])
     store.update_task_input(parent.model_copy(update={"metadata": {"resumed_subtasks": [child.task_id]}}))
     with sqlite3.connect(path) as conn:
+        revert_to_v6(conn)
         conn.execute("ALTER TABLE task_runs DROP COLUMN retry_count")
         conn.execute("ALTER TABLE task_runs DROP COLUMN retry_at")
         conn.execute("ALTER TABLE task_runs DROP COLUMN wait_mode")
