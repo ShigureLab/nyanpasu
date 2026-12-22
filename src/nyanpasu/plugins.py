@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 PostProcessHook = Callable[[AgentTask, TaskRunResult], Awaitable[None]]
 SubtaskPreparer = Callable[[AgentTask, SubtaskRequest], Awaitable[SubtaskRequest]]
+SteerPrompt = Callable[[AgentTask, tuple[AgentTask, ...]], str]
 TaskPreparer = Callable[[AgentTask, tuple[AgentTask, ...], AgentContext | None], Awaitable[AgentTask]]
 
 
@@ -45,7 +46,9 @@ class PluginRuntime(Protocol):
 
     def add_post_process_hook(self, plugin_id: str, hook: PostProcessHook) -> None: ...
 
-    def add_task_preparer(self, plugin_id: str, preparer: TaskPreparer) -> None: ...
+    def add_task_preparer(
+        self, plugin_id: str, preparer: TaskPreparer, *, steer: SteerPrompt | None = None
+    ) -> None: ...
 
     def add_subtask_preparer(self, plugin_id: str, preparer: SubtaskPreparer) -> None: ...
 

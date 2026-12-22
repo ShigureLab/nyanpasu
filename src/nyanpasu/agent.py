@@ -27,6 +27,7 @@ from nyanpasu_memory.store import (
     MemoryService,
 )
 
+from nyanpasu.agy import AgyBackend
 from nyanpasu.backends import Backends
 from nyanpasu.codex import CodexAppServerBackend, CodexTaskContext, CodexTurnError
 from nyanpasu.git_ops import WorktreeManager
@@ -48,8 +49,9 @@ if TYPE_CHECKING:
 
     from nyanpasu.config import NyanpasuConfig
     from nyanpasu.control_tools import ToolSpec
-    from nyanpasu.plugins import SubtaskPreparer, TaskPreparer
+    from nyanpasu.plugins import SteerPrompt, SubtaskPreparer, TaskPreparer
 
+SteerTarget = tuple[AgentTask, Callable[[str], Awaitable[bool]]]
 PostProcessHook = Callable[[AgentTask, TaskRunResult], Awaitable[None]]
 CODEX_WAIT_INSTRUCTIONS = (
     "Use short tool yields when you have independent work to do. When you need a running tool's result, "
@@ -95,7 +97,8 @@ class AgentService:
         self._lease_heartbeats: set[asyncio.Task[None]] = set()
         self._admitted_roots: set[str] = set()
         self._submit_lock = asyncio.Lock()
-        self._steerable_turns: dict[str, tuple[AgentTask, Callable[[str], Awaitable[bool]]]] = {}
+        self._steerable_turns: dict[str, SteerTarget] = {}
+        self._steer_prompts: dict[str, SteerPrompt] = {}
         self._post_process_hooks: dict[str, list[PostProcessHook]] = {}
         self._subtask_preparers: dict[str, SubtaskPreparer] = {}
         self._task_preparers: dict[str, TaskPreparer] = {}
@@ -225,7 +228,7 @@ class AgentService:
                     "task_id": task.task_id,
                     "coalesced_into": active_task_id,
                 }
-            if active and await self._steer(task, active):
+            if active and await self._steer((task,), active):
                 return {"accepted": True, "task_id": task.task_id, "steered_into": active[0].task_id}
             if task.action is TaskAction.CLEANUP:
                 task = await to_thread.run_sync(self.store.task_request, task.task_id)
@@ -234,7 +237,7 @@ class AgentService:
             logger.info("task submit queued task_id={} context={}", task.task_id, task.context_key)
             return {"accepted": True, "task_id": task.task_id, "action": task.action.value}
 
-    def _steer_target(self, task: AgentTask) -> tuple[AgentTask, Callable[[str], Awaitable[bool]]] | None:
+    def _steer_target(self, task: AgentTask) -> SteerTarget | None:
         active = self._steerable_turns.get(task.context_key)
         if task.action is not TaskAction.RUN or not task.steer_key or not active:
             return None
@@ -249,16 +252,29 @@ class AgentService:
             return active
         return None
 
-    async def _steer(self, task: AgentTask, active: tuple[AgentTask, Callable[[str], Awaitable[bool]]]) -> bool:
+    async def _start_steering(self, task: AgentTask, send: Callable[[str], Awaitable[bool]]) -> None:
+        # Events can arrive during preparation or while the parent waits for children.
+        # Never split a batch that also includes a new revision or a non-steerable request.
+        async with self._submit_lock:
+            active = (task, send)
+            self._steerable_turns[task.context_key] = active
+            pending = await to_thread.run_sync(self.store.queued_followup, task)
+            if pending and all(self._steer_target(item) is active for item in pending):
+                await self._steer(pending, active)
+
+    async def _steer(self, tasks: tuple[AgentTask, ...], active: SteerTarget) -> bool:
         target, send = active
+        render = self._steer_prompts.get(target.metadata.get("plugin_id", ""))
         try:
-            if not await send(task.prompt):
+            message = (
+                await to_thread.run_sync(render, target, tasks) if render else "\n".join(item.prompt for item in tasks)
+            )
+            if message and not await send(message):
                 return False
         except (RuntimeError, OSError, TimeoutError) as exc:
             logger.info("Turn steer unavailable for {}: {}", target.task_id, type(exc).__name__)
             return False
-        await to_thread.run_sync(self.store.mark_task_steered, task.task_id, target.task_id)
-        return True
+        return await to_thread.run_sync(self.store.mark_task_steered, tasks[0].task_id, target.task_id, len(tasks))
 
     async def run_now(self, task: AgentTask) -> TaskRunResult:
         task = self._admit(task)
@@ -313,8 +329,10 @@ class AgentService:
         await to_thread.run_sync(self.store.mark_task_done, result)
         return result
 
-    def add_task_preparer(self, plugin_id: str, preparer: TaskPreparer) -> None:
+    def add_task_preparer(self, plugin_id: str, preparer: TaskPreparer, *, steer: SteerPrompt | None = None) -> None:
         self._task_preparers[plugin_id] = preparer
+        if steer is not None:
+            self._steer_prompts[plugin_id] = steer
 
     def add_subtask_preparer(self, plugin_id: str, preparer: SubtaskPreparer) -> None:
         self._subtask_preparers[plugin_id] = preparer
@@ -665,11 +683,8 @@ class AgentService:
             if not await to_thread.run_sync(self.store.task_is_active, task.task_id):
                 raise asyncio.CancelledError
 
-            if turn_id and task.steer_key and isinstance(backend, CodexAppServerBackend):
-                self._steerable_turns[task.context_key] = (
-                    task,
-                    functools.partial(backend.steer_turn, thread_id, turn_id),
-                )
+            if turn_id and task.steer_key and isinstance(backend, (CodexAppServerBackend, AgyBackend)):
+                await self._start_steering(task, functools.partial(backend.steer_turn, thread_id, turn_id))
 
         control_context = contextlib.nullcontext(None) if memory_job else self.control.turn(task.task_id)
         async with control_context as control, self.backends.turn(backend_name) as backend:

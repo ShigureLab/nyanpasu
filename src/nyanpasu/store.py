@@ -163,12 +163,36 @@ class StateStore:
             )
             return True, queued.task_id
 
-    def mark_task_steered(self, task_id: str, target_id: str) -> None:
+    def queued_followup(self, target: AgentTask) -> tuple[AgentTask, ...]:
         with self._connect() as conn:
-            conn.execute(
-                "UPDATE task_runs SET status='completed', coalesced_into=?, updated_at=? WHERE task_id=? AND status='queued'",
-                (target_id, time.time(), task_id),
+            rows = conn.execute(
+                """WITH next AS (
+                    SELECT task_id, thread_id, retry_count, task_json FROM task_runs
+                    WHERE context_key=? AND context_generation=? AND status='queued'
+                      AND created_at > (SELECT created_at FROM task_runs WHERE task_id=?)
+                    ORDER BY created_at LIMIT 1
+                )
+                SELECT r.task_json FROM next n JOIN task_runs r
+                    ON r.task_id=n.task_id OR r.coalesced_into=n.task_id
+                WHERE n.thread_id IS NULL AND n.retry_count=0
+                  AND json_type(n.task_json, '$.metadata.coalesced_task_ids') IS NULL
+                ORDER BY r.task_id<>n.task_id, r.created_at""",
+                (target.context_key, target.context_generation, target.task_id),
+            ).fetchall()
+        return tuple(AgentTask.model_validate_json(row["task_json"]) for row in rows)
+
+    def mark_task_steered(self, task_id: str, target_id: str, batch_size: int) -> bool:
+        with self._connect() as conn:
+            # Another service can append to the queued batch while the backend acknowledges it.
+            # Keep that batch runnable if it now includes an undelivered event.
+            updated = conn.execute(
+                """UPDATE task_runs SET status='completed', coalesced_into=?, updated_at=?
+                WHERE (task_id=? OR coalesced_into=?)
+                  AND EXISTS (SELECT 1 FROM task_runs WHERE task_id=? AND status='queued')
+                  AND (SELECT count(*) FROM task_runs WHERE coalesced_into=?)=?""",
+                (target_id, time.time(), task_id, task_id, task_id, task_id, batch_size - 1),
             )
+            return updated.rowcount == batch_size
 
     def mark_task_running(self, task_id: str, event_worktree: Path | None, backend: str | None = None) -> None:
         self._update_task(task_id, TaskStatus.RUNNING, event_worktree=event_worktree, backend=backend)

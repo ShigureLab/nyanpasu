@@ -41,6 +41,13 @@ class AgyBackend:
         self.config = configured
         self.env = MappingProxyType(process_env(configured.process, cwd=config.state_dir, backend="agy"))
         self._runner = JsonProcessRunner()
+        self._turns: dict[tuple[str, str], AgyClient] = {}
+
+    async def steer_turn(self, thread_id: str, turn_id: str, message: str) -> bool:
+        client = self._turns.get((thread_id, turn_id))
+        if client is None:
+            return False
+        return await client.steer(thread_id, turn_id, message)
 
     def runtime_info(self) -> dict:
         return self._runner.runtime_info()
@@ -94,9 +101,15 @@ class AgyBackend:
             for index, text in enumerate((prompt, AFTER_PERMISSION_DENIAL)):
                 # ACP does not echo a user message ID. Bind each native input to its task.
                 turn_id = str(uuid4())
-                if on_started:
-                    await on_started(session_id, turn_id)
-                answer = await client.prompt(session_id, f"{TURN_PREFIX}{turn_id} -->\n{text}")
+                key = (session_id, turn_id)
+                if not index:
+                    self._turns[key] = client
+                try:
+                    if on_started:
+                        await on_started(session_id, turn_id)
+                    answer = await client.prompt(session_id, f"{TURN_PREFIX}{turn_id} -->\n{text}")
+                finally:
+                    self._turns.pop(key, None)
                 if answer is None:
                     continue
                 if index:
@@ -202,7 +215,7 @@ class AgyBackend:
 
 
 class AgyClient:
-    """Sequential ACP requests on one stdio connection owned by a task."""
+    """One reader owns the ACP stream, including overlapping session/prompt requests."""
 
     def __init__(self, writer: asyncio.StreamWriter, events: AsyncIterator[dict]):
         self.writer = writer
@@ -211,6 +224,8 @@ class AgyClient:
         self.message_id = None
         self.chunks: list[str] = []
         self.permission_denied = False
+        self.initial_notices: list[str] | None = []
+        self.pending_steer: asyncio.Future[bool] | None = None
 
     async def send(self, **message: Any) -> None:
         data = json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False)
@@ -219,18 +234,58 @@ class AgyClient:
 
     async def request(self, method: str, **params: Any) -> dict:
         self.request_id += 1
-        await self.send(id=self.request_id, method=method, params=params)
+        current = self.request_id
+        await self.send(id=current, method=method, params=params)
         async for message in self.events:
             if "method" in message:
                 if "id" in message:
                     await self.reply(message)
                 elif method == "session/prompt" and message["method"] == "session/update":
                     self.update(params["sessionId"], message["params"])
-            elif message.get("id") == self.request_id:
+            elif message.get("id") == current:
                 if "error" in message:
                     raise RuntimeError(f"agy {method} failed: {redact(message['error']['message'])}")
+                # agy releases the previous RPC with end_turn when the new input takes over.
+                # Replies for both inputs still arrive on this stream.
+                if self.pending_steer and message["result"].get("stopReason") == "end_turn":
+                    current = self.request_id
+                    self.chunks.clear()
+                    self._finish_steer(True)
+                    continue
                 return message["result"]
+            elif self.pending_steer and message.get("id") == self.request_id:
+                self._finish_steer(False)
         raise RuntimeError(f"agy acp closed before answering {method}")
+
+    def _finish_steer(self, accepted: bool) -> None:
+        if self.pending_steer and not self.pending_steer.done():
+            self.pending_steer.set_result(accepted)
+        self.pending_steer = None
+
+    async def steer(self, session_id: str, turn_id: str, message: str) -> bool:
+        if self.initial_notices is not None:
+            # on_started can already have notices that arrived during preparation.
+            self.initial_notices.append(message)
+            return True
+        if self.pending_steer or self.permission_denied:
+            return False
+        self.request_id += 1
+        ack = self.pending_steer = asyncio.get_running_loop().create_future()
+        try:
+            # Submission is serialized; a stalled ACP peer must not block other PRs.
+            async with asyncio.timeout(5):
+                await self.send(
+                    id=self.request_id,
+                    method="session/prompt",
+                    params={
+                        "sessionId": session_id,
+                        "prompt": [{"type": "text", "text": f"{TURN_PREFIX}{turn_id} -->\n{message}"}],
+                    },
+                )
+                return await ack
+        except (OSError, asyncio.CancelledError):
+            self._finish_steer(False)
+            raise
 
     async def reply(self, message: dict) -> None:
         # Native allow/deny rules run first. No operator is present to approve a prompt.
@@ -255,6 +310,9 @@ class AgyClient:
             self.chunks.append(update["content"]["text"])
 
     async def prompt(self, session_id: str, text: str) -> str | None:
+        if self.initial_notices:
+            text = "\n\n".join((text, *self.initial_notices))
+        self.initial_notices = None
         self.permission_denied = False
         self.chunks.clear()
         try:
@@ -264,6 +322,8 @@ class AgyClient:
                 async with asyncio.timeout(1):
                     await self.send(method="session/cancel", params={"sessionId": session_id})
             raise
+        finally:
+            self._finish_steer(False)
         if result.get("stopReason") != "end_turn":
             raise RuntimeError(f"agy prompt stopped: {redact(result.get('stopReason'))}")
         answer = "".join(self.chunks)

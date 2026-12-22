@@ -259,3 +259,16 @@ def test_pull_request_review_command_by_agent_is_ignored() -> None:
     event = parse_github_event("pull_request_review", "delivery-1", payload, agent_login="review-bot")
 
     assert event.action is ReviewAction.IGNORED
+
+
+def test_quoted_request_alone_does_not_interrupt_a_review():
+    quote = "> 等 [@review-bot](https://github.com/review-bot) review 下看看\r\n  > /review"
+
+    def parse(reply):
+        return parse_github_event("issue_comment", "quoted", issue_comment_payload(reply), agent_login="review-bot")
+
+    assert parse(quote + "\n\n刚刚没发现").action is ReviewAction.IGNORED
+    reply = quote + "\n\n@review-bot 请确认"
+    assert review_trigger(parse(reply)).kind == "mentioned_issue_comment"
+    assert review_trigger(parse(reply)).body == reply
+    assert review_trigger(parse(quote + "\n\n/review")).kind == "review_command"

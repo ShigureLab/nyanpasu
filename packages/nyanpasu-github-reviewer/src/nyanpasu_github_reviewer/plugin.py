@@ -15,6 +15,7 @@ from nyanpasu_github.instructions import instruction_documents_for_repo
 from nyanpasu_github.models import GitHubIntegrationConfig, github_integration_from_config
 from nyanpasu_github.workspace import pull_request_workspace_ref
 from nyanpasu_memory.consolidation import MemoryPolicy
+from nyanpasu_memory.context import build_memory_context
 from nyanpasu_memory.store import MemoryAccess, MemoryService, Participation
 
 from nyanpasu.control_tools import EmptyInput, ToolSpec
@@ -32,7 +33,7 @@ from nyanpasu_github_reviewer.codenip import (
     codenip_rule_request,
     prepare_codenip,
 )
-from nyanpasu_github_reviewer.events import event_dedupe_key, parse_github_event
+from nyanpasu_github_reviewer.events import event_dedupe_key, mentions_login, parse_github_event
 from nyanpasu_github_reviewer.memory_evidence import automated_contribution, fetch_review_feedback, review_participation
 from nyanpasu_github_reviewer.models import (
     AttachmentAssets,
@@ -65,6 +66,7 @@ from nyanpasu_github_reviewer.prompt import (
     followup_notice,
     review_testing_instructions,
     review_trigger,
+    steer_review_prompt,
 )
 from nyanpasu_github_reviewer.reference import CORRECTNESS_KIND, prepare_reference
 from nyanpasu_github_reviewer.scope import (
@@ -167,7 +169,7 @@ class GitHubReviewerPlugin:
         self.runtime = runtime
         self.store = GitHubReviewerStore(runtime.config.db_path)
         self.state_store = StateStore(runtime.config.db_path)
-        runtime.add_task_preparer(self.id, self.prepare_task)
+        runtime.add_task_preparer(self.id, self.prepare_task, steer=self._steer_review)
         runtime.add_subtask_preparer(self.id, self.prepare_subtask)
         runtime.add_task_control_tools(self.id, self.task_control_tools())
         runtime.limit_subtask_concurrency("github_reviewer.codenip-rule", CODENIP_RULE_CONCURRENCY)
@@ -336,9 +338,11 @@ class GitHubReviewerPlugin:
         steer_key = None
         if task_action is TaskAction.CLEANUP and pr is not None:
             prompt = cleanup_prompt(pr)
-        elif task_action is TaskAction.RUN and pr is not None and (notice := followup_notice(trigger)):
-            prompt = notice
-            steer_key = _review_steer_key(pr)
+        elif task_action is TaskAction.RUN and pr is not None:
+            notice = followup_notice(trigger)
+            if notice or trigger.kind == "reviewer_perspective":
+                prompt = notice or trigger.summary
+                steer_key = _review_steer_key(pr)
         return AgentTask(
             steer_key=steer_key,
             task_id=event.delivery_id,
@@ -833,6 +837,33 @@ class GitHubReviewerPlugin:
             raise
         return finish(f"{message} {dashboard['url']}")
 
+    def _steer_review(self, active: AgentTask, updates: tuple[AgentTask, ...]) -> str:
+        assert self.runtime is not None
+        triggers = tuple(ReviewTrigger.model_validate(raw) for item in updates for raw in item.metadata["triggers"])
+        scope = active.metadata["reviewer_scope"]
+        covered = {name.casefold() for name in scope["requested"]}
+        additions = {
+            t.reviewer.casefold(): t.reviewer
+            for t in triggers
+            if t.kind == "reviewer_perspective" and t.reviewer.casefold() not in covered
+        }
+        reviewers = tuple(additions.values())
+        prompt = steer_review_prompt(triggers, reviewers)
+        config = self.runtime.config
+        profile = config.memory.profile(active.kind)
+        if (
+            reviewers
+            and config.memory.enabled
+            and active.memory.read_domains
+            and "self" in profile.read
+            and profile.max_tokens
+        ):
+            # New reviewers were outside the original recall scope. Include only their matching checks.
+            checks = MemoryService(config.memory_dir).reviewer_profiles(active.memory, scope["repository"])
+            metadata = {**active.metadata, "reviewer_scope": {**scope, "requested": reviewers}}
+            prompt += build_memory_context(active.model_copy(update={"metadata": metadata}), (), profile, checks).prompt
+        return prompt
+
     def _prepare_review(
         self, task: AgentTask, coalesced: tuple[AgentTask, ...], context: AgentContext | None
     ) -> AgentTask:
@@ -1025,7 +1056,7 @@ class GitHubReviewerPlugin:
         context = event.raw.get("nyanpasu")
         if not isinstance(context, dict) or context.get("trigger") != "review_thread_comment":
             return True
-        if self.config.github_login and _mentions_login(review_trigger(event).body, self.config.github_login):
+        if self.config.github_login and mentions_login(review_trigger(event).body, self.config.github_login):
             return True
         parent_comment_id = context.get("in_reply_to_id")
         if parent_comment_id is None or event.pr is None or not self.config.github_login:
@@ -1074,13 +1105,6 @@ def _task_action(action: ReviewAction) -> TaskAction:
     if action is ReviewAction.CLEANUP:
         return TaskAction.CLEANUP
     return TaskAction.IGNORED
-
-
-def _mentions_login(text: str, login: str) -> bool:
-    import re
-
-    pattern = rf"(?<![A-Za-z0-9-])@{re.escape(login)}(?![A-Za-z0-9-])"
-    return re.search(pattern, text, flags=re.IGNORECASE) is not None
 
 
 def manual_review_event(repo: str, pr_number: int) -> ReviewEvent:

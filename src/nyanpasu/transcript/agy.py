@@ -90,10 +90,11 @@ def agy_turns(steps: list[dict]) -> Iterator[HistoryTurn]:
         error = step.get("error")
         state = "failed" if error or step.get("status") == "ERROR" else "recorded"
         if kind == "USER_INPUT":
-            if items:
+            input_turn, instructions, text = user_request(text, identity)
+            if items and input_turn != turn_id:
                 yield HistoryTurn(id=turn_id, items=tuple(items))
                 items = []
-            turn_id, instructions, text = user_request(text, identity)
+            turn_id = input_turn
             if instructions:
                 items.append(
                     instruction_item(

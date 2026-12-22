@@ -102,7 +102,7 @@ def review_trigger(event: ReviewEvent) -> ReviewTrigger:
 CI_NOTICE = "CI 状态有变，请用 ci-refresh 核对当前失败项。"
 
 
-def followup_notice(trigger: ReviewTrigger) -> str:
+def followup_notice(trigger: ReviewTrigger, *, steering: bool = False) -> str:
     if trigger.edit_notice:
         return trigger.edit_notice
     if trigger.kind == "ci_changed":
@@ -114,7 +114,7 @@ def followup_notice(trigger: ReviewTrigger) -> str:
     if trigger.explicit_request:
         actor = f"@{trigger.actor} " if trigger.actor else ""
         if trigger.kind in {"manual_review", "review_requested"}:
-            return f"{actor}请求重新审查此 PR。"
+            return f"{actor}请求 review。" if steering else f"{actor}请求重新审查此 PR。"
         label = {
             "mentioned_issue_comment": "在 PR 评论中提到了你",
             "mentioned_pull_request_review": "在 review 中提到了你",
@@ -124,6 +124,27 @@ def followup_notice(trigger: ReviewTrigger) -> str:
         body = json.dumps(trigger.body, ensure_ascii=False)
         return f"{actor}{label}：{body} {trigger.comment_url}".rstrip()
     return ""
+
+
+def _reviewer_focus(reviewers: tuple[str, ...], *, steering: bool = False) -> str:
+    if not reviewers:
+        return ""
+    label = "Additional reviewers" if steering else "Requested reviewers this turn"
+    scope = "pinned PR diff" if steering else "diff"
+    return (
+        f"{label}: {', '.join(reviewers)}. "
+        f"Check the {scope} from their perspectives using only relevant supplied review history. "
+        "If absent, review normally. Never speak for them, attribute findings or infer approval."
+    )
+
+
+def steer_review_prompt(triggers: tuple[ReviewTrigger, ...], reviewers: tuple[str, ...]) -> str:
+    notices = [followup_notice(t, steering=True) for t in triggers if t.kind != "reviewer_perspective"]
+    if reviewers:
+        notices.append(_reviewer_focus(reviewers, steering=True))
+    if not notices:
+        return ""
+    return "继续本轮审查，结合以下更新核对已有结论，完成待办。避免重复审查或发布。\n" + "\n".join(notices)
 
 
 def build_review_prompt(
@@ -140,14 +161,7 @@ def build_review_prompt(
 ) -> str:
     notices = [followup_notice(trigger) for trigger in triggers]
     perspective = any(trigger.kind == "reviewer_perspective" for trigger in triggers)
-    focus = ""
-    if requested_reviewers:
-        focus = (
-            "Requested reviewers this turn: "
-            + ", ".join(requested_reviewers)
-            + ". Check the diff from their perspectives using only relevant supplied review history. "
-            "If absent, review normally. Never speak for them, attribute findings or infer approval."
-        )
+    focus = _reviewer_focus(requested_reviewers)
     previous = review_delta["previous_source"]["head_sha"] if review_delta is not None else None
     resuming_review = has_session and previous is not None and previous_task_head == previous
     if resuming_review and previous == pr.head_sha and notices and all(notices):

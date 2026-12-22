@@ -61,7 +61,7 @@ class FakeAgent:
     def limit_subtask_concurrency(self, kind, limit) -> None:
         pass
 
-    def add_task_preparer(self, plugin_id, preparer) -> None:
+    def add_task_preparer(self, plugin_id, preparer, *, steer=None) -> None:
         self.preparer = preparer
 
     def add_post_process_hook(self, plugin_id, hook) -> None:

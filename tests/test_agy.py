@@ -353,3 +353,88 @@ async def test_transcript_pairs_calls_redacts_and_ignores_incomplete_tail(tmp_pa
         await source.read_session(OTHER)
     with pytest.raises(ValueError):
         await source.read_session("../outside")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("accepted", [True, False])
+async def test_steer_waits_for_the_latest_acp_reply_and_keeps_one_logical_turn(tmp_path, monkeypatch, accepted):
+    config = NyanpasuConfig(state_dir=tmp_path)
+    backend = AgyBackend(config)
+    started = asyncio.Event()
+    replies = asyncio.Queue()
+    writes = asyncio.Queue()
+    writer = Mock(drain=AsyncMock())
+    writer.write.side_effect = lambda data: writes.put_nowait(json.loads(data))
+    turns = []
+
+    async def on_started(session, turn):
+        turns.append(turn)
+        assert await backend.steer_turn(session, turn, "during preparation")
+        started.set()
+
+    async def events():
+        yield {"id": 1, "result": {}}
+        yield {"id": 2, "result": {"sessionId": SESSION}}
+        while True:
+            yield await replies.get()
+
+    async def interact(*args, exchange, **kwargs):
+        await exchange(writer, events())
+        return 0, ""
+
+    def chunk(step, text):
+        update = {"sessionUpdate": "agent_message_chunk", "messageId": step, "content": {"type": "text", "text": text}}
+        replies.put_nowait({"method": "session/update", "params": {"sessionId": SESSION, "update": update}})
+
+    monkeypatch.setattr("nyanpasu.agy.JsonProcessRunner.interact", interact)
+    async with asyncio.timeout(5):
+        task = asyncio.create_task(
+            backend.run_turn(
+                cwd=tmp_path,
+                prompt="initial",
+                thread_id=None,
+                execution=config.resolve_execution(override=ExecutionOverride(backend="agy")),
+                on_started=on_started,
+            )
+        )
+        await started.wait()
+        (turn,) = turns
+        assert not await backend.steer_turn(OTHER, turn, "wrong session")
+        assert not await backend.steer_turn(SESSION, OTHER, "wrong turn")
+        first = [await writes.get() for _ in range(3)][-1]
+        first_text = first["params"]["prompt"][0]["text"]
+        assert first_text.endswith("initial\n\nduring preparation")
+        steer = asyncio.create_task(backend.steer_turn(SESSION, turn, "follow up"))
+        second = await writes.get()
+        assert second["method"] == "session/prompt" and second["params"]["sessionId"] == SESSION
+        second_text = second["params"]["prompt"][0]["text"]
+        assert turn in second_text and second_text.endswith("follow up") and "initial" not in second_text
+        if accepted:
+            replies.put_nowait({"id": first["id"], "result": {"stopReason": "end_turn"}})
+        else:
+            replies.put_nowait({"id": second["id"], "error": {"message": "busy"}})
+        assert await steer is accepted and not task.done()
+        chunk("step-1", "initial answer")
+        if accepted:
+            chunk("step-3", "updated answer")
+        replies.put_nowait({"id": (second if accepted else first)["id"], "result": {"stopReason": "end_turn"}})
+        result = await task
+        assert result.final_message == ("updated answer" if accepted else "initial answer")
+        assert turns == [result.turn_id]
+        assert not await backend.steer_turn(SESSION, turn, "too late")
+
+    if accepted:
+        log = transcript(tmp_path)
+        log.parent.mkdir(parents=True)
+        log.write_text(
+            "".join(
+                json.dumps({"step_index": i, "type": "USER_INPUT", "content": value}) + "\n"
+                for i, value in enumerate((first_text, second_text))
+            )
+        )
+        session = await AgyHistorySource({"HOME": str(tmp_path)}).read_session(SESSION)
+        assert [t.id for t in session.turns] == [turn]
+        assert [i.presentation.blocks[0].text for i in session.turns[0].items] == [
+            "initial\n\nduring preparation",
+            "follow up",
+        ]

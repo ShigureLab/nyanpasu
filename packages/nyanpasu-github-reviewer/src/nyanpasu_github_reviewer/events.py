@@ -43,15 +43,19 @@ def _issue_pr_ref(payload: dict[str, Any]) -> PullRequestRef:
     )
 
 
-def _mentions_login(text: str, login: str | None) -> bool:
+def _unquoted(text: str) -> str:
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(">"))
+
+
+def mentions_login(text: str, login: str | None) -> bool:
     if not login:
         return False
     pattern = rf"(?<![A-Za-z0-9-])@{re.escape(login)}(?![A-Za-z0-9-])"
-    return re.search(pattern, text, flags=re.IGNORECASE) is not None
+    return re.search(pattern, _unquoted(text), flags=re.IGNORECASE) is not None
 
 
 def _contains_review_command(text: str) -> bool:
-    return re.search(r"(?<![\w/])/review(?![\w/-])", text, flags=re.IGNORECASE) is not None
+    return re.search(r"(?<![\w/])/review(?![\w/-])", _unquoted(text), flags=re.IGNORECASE) is not None
 
 
 def _comment_context(payload: dict[str, Any], *, trigger: str, summary: str) -> dict[str, Any]:
@@ -210,7 +214,7 @@ def parse_github_event(
             )
         body = str(comment.get("body") or "") if isinstance(comment, dict) else ""
         review_command = _contains_review_command(body)
-        if action_name in {"created", "edited"} and (review_command or _mentions_login(body, agent_login)):
+        if action_name in {"created", "edited"} and (review_command or mentions_login(body, agent_login)):
             raw = _comment_context(
                 payload,
                 trigger="review_command" if review_command else "mentioned_issue_comment",
@@ -260,7 +264,7 @@ def parse_github_event(
         body = str(comment.get("body") or "") if isinstance(comment, dict) else ""
         is_reply = isinstance(comment, dict) and comment.get("in_reply_to_id") is not None
         review_command = _contains_review_command(body)
-        if is_reply or review_command or _mentions_login(body, agent_login):
+        if is_reply or review_command or mentions_login(body, agent_login):
             raw = _comment_context(
                 payload,
                 trigger="review_command" if review_command else "review_thread_comment",
@@ -310,7 +314,7 @@ def parse_github_event(
             )
         body = str(review.get("body") or "")
         review_command = _contains_review_command(body)
-        if review_command or _mentions_login(body, agent_login):
+        if review_command or mentions_login(body, agent_login):
             raw = _review_context(
                 payload,
                 trigger="review_command" if review_command else "mentioned_pull_request_review",

@@ -687,3 +687,56 @@ def test_requested_perspective_rechecks_active_users_and_reopens_same_head(tmp_p
     assert plugin._prepare_review(task, (), None).action is TaskAction.IGNORED
     mixed = plugin._prepare_review(task, (_task(plugin, "synchronize", "head-b"),), None)
     assert mixed.action is TaskAction.RUN and "Lin" in mixed.prompt and "Ada" not in mixed.prompt
+
+
+def test_steer_only_includes_new_reviewers_matching_history(tmp_path, monkeypatch):
+    from nyanpasu_memory.reviewers import ReviewerProfile
+    from nyanpasu_memory.store import MemoryAccess, MemoryService
+
+    plugin = _plugin(tmp_path)
+    task = _task(plugin, "opened", "head-b")
+    scope = {"repository": "ExampleOrg/ExampleRepo", "requested": ["Ada"]}
+    active = task.model_copy(
+        update={
+            "memory": MemoryAccess(read_domains=("public",)),
+            "metadata": {"reviewer_scope": scope, "memory_query": "checkpoint"},
+        }
+    )
+
+    def request(login):
+        trigger = ReviewTrigger(kind="reviewer_perspective", reviewer=login)
+        return task.model_copy(update={"metadata": {"triggers": [trigger.model_dump()]}})
+
+    def profile(actor, topic):
+        return ReviewerProfile.model_validate(
+            {
+                "domain": "public",
+                "actor": actor,
+                "repository": scope["repository"],
+                "reviewed_prs": 1,
+                "updated_at": "today",
+                "preferences": [
+                    {
+                        "subject": topic,
+                        "applies_to": topic,
+                        "body": actor + " check",
+                        "topics": [topic],
+                        "id": actor,
+                        "pr_count": 1,
+                        "revision": "1",
+                        "sources": [],
+                    }
+                ],
+            }
+        )
+
+    profiles = Mock(
+        return_value=[profile("Ada", "checkpoint"), profile("Lin", "checkpoint"), profile("Mo", "frontend")]
+    )
+    monkeypatch.setattr(MemoryService, "reviewer_profiles", profiles)
+    assert plugin._steer_review(active, (request("ada"),)) == ""
+    profiles.assert_not_called()
+    message = plugin._steer_review(active, (request("Ada"), request("Lin"), request("Mo")))
+    assert "Lin, Mo" in message and "Lin check" in message
+    assert "Ada" not in message and "Mo check" not in message
+    assert active.metadata["reviewer_scope"]["requested"] == ["Ada"]

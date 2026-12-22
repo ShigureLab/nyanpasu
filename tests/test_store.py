@@ -448,3 +448,16 @@ def test_memory_sources_use_execution_order_and_isolate_contribution_audiences(t
     }
     assert state.memory_source_tasks("queued-first") == [tasks["executed-first"], tasks["queued-first"]]
     assert state.memory_source_tasks("executed-first") == [tasks["executed-first"]]
+
+
+def test_steering_preserves_concurrent_additions_to_a_queued_batch(tmp_path):
+    store = StateStore(tmp_path / "state.sqlite3")
+    active, queued, extra = (_task(name).model_copy(update={"coalesce_key": "batch"}) for name in ("a", "b", "c"))
+    store.record_task(active)
+    store.mark_task_running(active.task_id, None)
+    store.record_task(queued)
+    batch = store.queued_followup(active)
+    assert batch == (queued,)
+    assert store.enqueue_task(extra, coalesce_since=0) == (True, queued.task_id)
+    assert not store.mark_task_steered(queued.task_id, active.task_id, len(batch))
+    assert store.queued_followup(active) == (queued, extra)

@@ -973,13 +973,19 @@ async def test_freeform_tasks_are_not_automatically_merged(tmp_path: Path) -> No
     await agent.shutdown()
 
 
-def _review_setup(tmp_path: Path, monkeypatch, *, codex: FakeCodex | None = None, config: NyanpasuConfig | None = None):
+def _review_setup(
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    codex: FakeCodex | CodexAppServerBackend | None = None,
+    config: NyanpasuConfig | None = None,
+):
     import importlib
 
     from nyanpasu_github_reviewer.models import GitHubReviewerConfig, RepoSettings
     from nyanpasu_github_reviewer.plugin import GitHubReviewerPlugin
 
-    head = {"sha": "head-b"}
+    head: dict[str, Any] = {"sha": "head-b"}
     module = importlib.import_module("nyanpasu_github_reviewer.plugin")
     monkeypatch.setattr(module, "_has_skip_review_label", lambda *args: False)
     monkeypatch.setattr(
@@ -992,6 +998,7 @@ def _review_setup(tmp_path: Path, monkeypatch, *, codex: FakeCodex | None = None
             "url": "https://github.com/ExampleOrg/ExampleRepo/pull/42",
             "base": {"ref": "main", "sha": "base-a"},
             "head": {"ref": "feature", "sha": head["sha"]},
+            "requested_reviewers": [{"login": name} for name in head.get("reviewers", ())],
         },
     )
     plugin = GitHubReviewerPlugin(
@@ -1122,7 +1129,9 @@ async def test_preparer_can_skip_obsolete_work_without_a_codex_turn(tmp_path: Pa
     await agent.shutdown()
 
 
-def fake_backends(config: NyanpasuConfig, execution: FakeCodex, name: str = "codex") -> Backends:
+def fake_backends(
+    config: NyanpasuConfig, execution: FakeCodex | CodexAppServerBackend, name: str = "codex"
+) -> Backends:
     return Backends(config, {name: Backend(execution, CodexHistorySource(execution))})
 
 
@@ -1282,5 +1291,103 @@ async def test_backend_metadata_before_execution_and_after_coalescing(tmp_path: 
             assert rows["coalesced"]["session_id"] == rows["queued"]["session_id"] == "codex-session"
             task = agent.store.find_task_by_dedupe_key("coalesced")
             assert task is not None and task.backend == "codex"
+    finally:
+        await agent.shutdown()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("scenario", ["accepted", "rejected", "different_head", "different_base", "mixed"])
+async def test_review_notices_queued_during_preparation_are_steered_as_one_batch(tmp_path, monkeypatch, scenario):
+    from nyanpasu_github_reviewer.events import parse_github_event
+
+    preparing, begin, live, finish = (asyncio.Event() for _ in range(4))
+    backend = CodexAppServerBackend(_config(tmp_path))
+    calls = []
+
+    async def run_turn(*, on_started, prompt, **kwargs):
+        calls.append(prompt)
+        if len(calls) == 1:
+            preparing.set()
+            await begin.wait()
+        await on_started("thread", str(len(calls)))
+        live.set()
+        await finish.wait()
+        return RunResult(thread_id="thread", turn_id=str(len(calls)), final_message="done")
+
+    send = AsyncMock(return_value=scenario != "rejected")
+    monkeypatch.setattr(backend, "run_turn", run_turn)
+    monkeypatch.setattr(backend, "steer_turn", send)
+    agent, plugin, _, head = _review_setup(tmp_path, monkeypatch, codex=backend)
+    head["reviewers"] = ["Ada"]
+    plugin.bind_runtime(agent)
+    opened = _review_task(plugin, "opened", head["sha"])
+    pr: dict[str, Any] = {
+        "number": 42,
+        "html_url": "https://github.com/ExampleOrg/ExampleRepo/pull/42",
+        "state": "open",
+        "draft": False,
+        "base": {"ref": "main", "sha": "base-a"},
+        "head": {"ref": "feature", "sha": head["sha"]},
+    }
+
+    def notice(identity, reviewer=None):
+        data = {"repository": {"full_name": "ExampleOrg/ExampleRepo"}, "pull_request": pr}
+        if reviewer:
+            data.update(action="review_requested", requested_reviewer={"login": reviewer})
+            event_type = "pull_request"
+        else:
+            data.update(
+                action="submitted",
+                review={
+                    "user": {"login": "dev"},
+                    "body": f"@review-bot check {identity}",
+                    "html_url": pr["html_url"] + "#" + identity,
+                },
+            )
+            event_type = "pull_request_review"
+        return plugin.event_to_task(parse_github_event(event_type, identity, data, agent_login="review-bot"))
+
+    try:
+        async with asyncio.timeout(10):
+            await agent.submit(opened)
+            await preparing.wait()
+            await agent.submit(notice("existing", "ada"))
+            if scenario == "different_head":
+                pr["head"]["sha"] = "head-c"
+            if scenario == "different_base":
+                pr["base"]["sha"] = "base-b"
+            head["reviewers"].append("Lin")
+            assert (await agent.submit(notice("new", "Lin")))["coalesced_into"] == "existing"
+            assert (await agent.submit(notice("details")))["coalesced_into"] == "existing"
+            if scenario == "mixed":
+                await agent.submit(_review_task(plugin, "synchronize", "head-b"))
+            begin.set()
+            await live.wait()
+            if scenario in {"accepted", "rejected"}:
+                send.assert_awaited_once()
+                thread, turn, text = send.await_args_list[0].args
+                assert (thread, turn) == ("thread", "1")
+                assert "Lin" in text and "Ada" not in text and "ada" not in text
+                assert "check details" in text and "#details" in text and "继续本轮" in text
+                assert "Worktree" not in text and "Re-examine" not in text
+            else:
+                send.assert_not_awaited()
+            if scenario == "accepted":
+                assert (await agent.submit(notice("again", "Ada")))["steered_into"] == opened.task_id
+                send.assert_awaited_once()
+                assert (await agent.submit(notice("live")))["steered_into"] == opened.task_id
+                assert "check live" in send.await_args_list[-1].args[2]
+                assert {item.task_id for item in agent.store.coalesced_tasks_for(opened.task_id)} == {
+                    "existing",
+                    "new",
+                    "details",
+                    "again",
+                    "live",
+                }
+            finish.set()
+            await asyncio.gather(*agent._tasks)
+            assert len(calls) == (1 if scenario == "accepted" else 2)
+            if scenario != "accepted":
+                assert "check details" in calls[1] and "Lin" in calls[1]
     finally:
         await agent.shutdown()
