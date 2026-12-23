@@ -36,7 +36,6 @@ from nyanpasu_github_reviewer.ci_dashboard import apply_ci_patch, read_review_da
 from nyanpasu_github_reviewer.ci_tasks import ci_snapshot_data, prepare_ci_analysis, validate_ci_child
 from nyanpasu_github_reviewer.codenip import (
     CODENIP_PURPOSES,
-    CODENIP_RULE_CONCURRENCY,
     CodenipDispatchInput,
     codenip_rule_request,
     prepare_codenip,
@@ -180,7 +179,6 @@ class GitHubReviewerPlugin:
         runtime.add_task_preparer(self.id, self.prepare_task, steer=self._steer_review)
         runtime.add_subtask_preparer(self.id, self.prepare_subtask)
         runtime.add_task_control_tools(self.id, self.task_control_tools())
-        runtime.limit_subtask_concurrency("github_reviewer.codenip-rule", CODENIP_RULE_CONCURRENCY)
 
     async def shutdown(self) -> None:
         if self.poller_task is not None:

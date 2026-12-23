@@ -242,6 +242,7 @@ class RuntimeConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     concurrency: int = 4
+    turn_concurrency: int = Field(default=32, gt=0, strict=True)
     coalesce_window_seconds: int = 600
     context_lease_seconds: float = 2 * 60 * 60
     context_lease_heartbeat_seconds: float = 30

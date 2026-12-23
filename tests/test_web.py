@@ -45,9 +45,6 @@ class FakeAgent:
     def add_subtask_preparer(self, plugin_id, preparer) -> None:
         pass
 
-    def limit_subtask_concurrency(self, kind, limit) -> None:
-        pass
-
     def add_task_preparer(self, plugin_id, preparer, *, steer=None) -> None:
         self.preparer = preparer
 
@@ -219,6 +216,8 @@ async def test_runtime_exposes_configured_model_and_effort(tmp_path) -> None:
     assert runtime.status_code == 200
     data = runtime.json()
     assert "backend" not in data
+    assert data["concurrency"] == config.runtime.concurrency
+    assert data["turn_concurrency"] == config.runtime.turn_concurrency
     assert data["default_execution"]["model"] == "configured-model"
     assert data["default_execution"]["reasoning"] == "medium"
     assert data["task_kinds"]["memory_consolidation"]["backend"] == "cheap"

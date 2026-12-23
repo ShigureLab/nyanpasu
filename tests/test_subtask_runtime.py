@@ -65,8 +65,8 @@ async def test_children_run_while_parent_runs_and_waits_without_admitting_anothe
 
 
 @pytest.mark.anyio
-async def test_limited_subtask_kind_refills_a_slot_across_roots(tmp_path):
-    config = _config(tmp_path, concurrency=2)
+async def test_turn_capacity_refills_across_roots_and_subtask_kinds(tmp_path):
+    config = _config(tmp_path, concurrency=2, turn_concurrency=4)
     parents = {name: asyncio.Event() for name in ("parent-one", "parent-two")}
     started = {name: asyncio.Event() for name in ("fast", "slow", "next")}
     release = {name: asyncio.Event() for name in started}
@@ -86,18 +86,19 @@ async def test_limited_subtask_kind_refills_a_slot_across_roots(tmp_path):
     agent = AgentService(
         config, worktrees=FakeWorktrees(tmp_path / "worktrees"), backends=fake_backends(config, Backend())
     )
-    kind = "limited-worker"
-    agent.limit_subtask_concurrency(kind, 2)
     try:
         for name in parents:
             await agent.submit(_task(name, context_key=name).model_copy(update={"prompt": name}))
         await asyncio.wait_for(asyncio.gather(*(event.wait() for event in parents.values())), 15)
-        fast = await agent.create_subtask("parent-one", SubtaskRequest(request_key="fast", prompt="fast", kind=kind))
-        slow = await agent.create_subtask("parent-two", SubtaskRequest(request_key="slow", prompt="slow", kind=kind))
+        fast = await agent.create_subtask("parent-one", SubtaskRequest(request_key="fast", prompt="fast"))
+        slow = await agent.create_subtask("parent-two", SubtaskRequest(request_key="slow", prompt="slow"))
         await asyncio.wait_for(asyncio.gather(started["fast"].wait(), started["slow"].wait()), 15)
-        refill = await agent.create_subtask("parent-two", SubtaskRequest(request_key="next", prompt="next", kind=kind))
+        refill = await agent.create_subtask(
+            "parent-two", SubtaskRequest(request_key="next", prompt="next", kind="review")
+        )
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(started["next"].wait(), 0.1)
         assert agent.store.task_status(refill.task_id) == "queued"
-        assert not started["next"].is_set()
 
         release["fast"].set()
         await asyncio.wait_for(started["next"].wait(), 15)

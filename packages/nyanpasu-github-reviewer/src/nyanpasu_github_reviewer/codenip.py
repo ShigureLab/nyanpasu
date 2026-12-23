@@ -16,7 +16,6 @@ if TYPE_CHECKING:
     from nyanpasu.models import AgentTask
 
 CODENIP_PURPOSES = {"codenip", "codenip-rule"}
-CODENIP_RULE_CONCURRENCY = 32
 CODENIP_RULE_LIMIT = 8
 
 

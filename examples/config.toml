@@ -192,7 +192,10 @@ focus = "feedback validation 反馈 验证"
 max_tokens = 500
 
 [runtime]
+# Root task trees, including roots waiting for their subtasks.
 concurrency = 4
+# Concurrent turns across all roots, subtasks and backends in this service.
+turn_concurrency = 32
 coalesce_window_seconds = 600
 clean_event_snapshots = true
 

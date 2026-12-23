@@ -870,6 +870,7 @@ test('runtime loads only the selected section and restores usage filters on mobi
   await page.route('**/api/runtime', async (route) => {
     const runtime = await (await route.fetch()).json();
     runtime.backends.google = { ...runtime.backends.codex, driver: 'agy' };
+    runtime.turn_concurrency = 17;
     await route.fulfill({ json: runtime });
   });
   await page.goto('/dashboard?view=runtime');
@@ -885,6 +886,7 @@ test('runtime loads only the selected section and restores usage filters on mobi
 
   await tab('Backends').click();
   await expect(page.getByRole('article', { name: 'Backend google' })).toBeVisible();
+  await expect(page.getByText('Global turn limit').locator('..')).toContainText('17');
   await expect(page.getByRole('region', { name: 'Model usage' })).toHaveCount(0);
   expect(await fits()).toBe(true);
   await tab('Policies').click();

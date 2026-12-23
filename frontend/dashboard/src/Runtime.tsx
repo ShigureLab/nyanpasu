@@ -10,6 +10,7 @@ interface Runtime {
   default_execution: ExecutionTarget;
   task_kinds: Record<string, ExecutionTarget>;
   concurrency: number;
+  turn_concurrency: number;
   leases: Array<{ context_key: string; task_id: string; expires_at: number }>;
   backends: Record<
     string,
@@ -100,6 +101,10 @@ function Backends({ data }: { data: Runtime }) {
         <div>
           <dt>Root task concurrency</dt>
           <dd>{data.concurrency}</dd>
+        </div>
+        <div>
+          <dt>Global turn limit</dt>
+          <dd>{data.turn_concurrency}</dd>
         </div>
         <div>
           <dt>Context leases</dt>

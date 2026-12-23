@@ -89,8 +89,8 @@ class AgentService:
         self.backends = backends or Backends(config)
         self.memory_plugin: MemoryPlugin = entry_points(group="nyanpasu.memory")["default"].load()(self)
         self.control = TaskControl(self)
-        self._semaphore = asyncio.Semaphore(config.runtime.concurrency)
-        self._subtask_limits: dict[str, asyncio.Semaphore] = {}
+        self._root_semaphore = asyncio.Semaphore(config.runtime.concurrency)
+        self._turn_semaphore = asyncio.Semaphore(config.runtime.turn_concurrency)
         self._context_locks: dict[str, asyncio.Lock] = {}
         self._tasks: set[asyncio.Task[None]] = set()
         self._runners: dict[str, asyncio.Task[None]] = {}
@@ -337,11 +337,6 @@ class AgentService:
     def add_subtask_preparer(self, plugin_id: str, preparer: SubtaskPreparer) -> None:
         self._subtask_preparers[plugin_id] = preparer
 
-    def limit_subtask_concurrency(self, kind: str, limit: int) -> None:
-        if limit < 1 or kind in self._subtask_limits:
-            raise ValueError(f"subtask concurrency for {kind} must be positive and registered once")
-        self._subtask_limits[kind] = asyncio.Semaphore(limit)
-
     def add_task_control_tools(self, plugin_id: str, tools: tuple[ToolSpec[Any], ...]) -> None:
         self.control.register(plugin_id, tools)
 
@@ -390,7 +385,7 @@ class AgentService:
             record = await to_thread.run_sync(self.store.task_run, task.task_id)
             if record.retry_at is not None:
                 await asyncio.sleep(max(0, record.retry_at - time.time()))
-            capacity = self._semaphore if task.spawned_by_task_id is None else contextlib.nullcontext()
+            capacity = self._root_semaphore if task.spawned_by_task_id is None else contextlib.nullcontext()
             try:
                 async with capacity:
                     if task.spawned_by_task_id is None:
@@ -426,7 +421,6 @@ class AgentService:
     async def _run_execution(self, task: AgentTask) -> TaskRunResult | None:
         try:
             while await to_thread.run_sync(self.store.task_is_active, task.task_id):
-                record = await to_thread.run_sync(self.store.task_run, task.task_id)
                 if await to_thread.run_sync(self.store.waiting_for, task.task_id):
                     await to_thread.run_sync(self.store.mark_task_waiting, task.task_id)
                     while not await to_thread.run_sync(self.store.wait_is_ready, task.task_id):
@@ -434,12 +428,14 @@ class AgentService:
                             return None
                         await asyncio.sleep(0.05)
                     await to_thread.run_sync(self.store.resume_subtasks, task.task_id)
-                    record = await to_thread.run_sync(self.store.task_run, task.task_id)
                 task = await to_thread.run_sync(self.store.task_request, task.task_id)
                 if task.action is TaskAction.IGNORED:
                     return await self._complete_ignored_task(task)
-                limit = self._subtask_limits.get(task.kind) if task.spawned_by_task_id is not None else None
-                async with limit or contextlib.nullcontext():
+                # Release the turn slot before waiting so children can run even at a limit of one.
+                async with self._turn_semaphore:
+                    if not await to_thread.run_sync(self.store.task_is_active, task.task_id):
+                        return None
+                    record = await to_thread.run_sync(self.store.task_run, task.task_id)
                     result = await self._run_context_task(task, record)
                 if result is None or result.status is not TaskStatus.WAITING:
                     return result

@@ -387,7 +387,12 @@ By default, the task uses `workspace_policy = "context"`: Nyanpasu resets the co
 
 ### Managed subtasks and independent review
 
-An agent can create, inspect, await, cancel and complete owned subtasks using the per-turn control command. `runtime.concurrency` counts root executions: descendants share the root slot, including while the parent waits. Closing a context stops and reclaims its descendants; frozen evidence remains available from task details in the Dashboard.
+An agent can create, inspect, await, cancel and complete owned subtasks using the per-turn control command. Closing a context stops and reclaims its descendants. Frozen evidence remains available from task details in the Dashboard.
+
+Each service instance applies two limits across all backends.
+
+- `runtime.concurrency` (default 4) limits root task trees. Descendants share the root slot, including while the parent waits.
+- `runtime.turn_concurrency` (default 32) limits simultaneous turns across roots, nested subtasks and background memory jobs. A turn holds a slot from workspace preparation through finalization. Tasks release the slot while waiting for children or a retry.
 
 The parent receives the child's task ID, request key, kind, pinned revision when available, and terminal status with its frozen result or error. Use `inspect` to list descendants, or pass a `task_id` for its result and available input keys. To verify an assignment, request specific fields such as `{"task_id":"…","input_keys":["review_scope"]}`.
 

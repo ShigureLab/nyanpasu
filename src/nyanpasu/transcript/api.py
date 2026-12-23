@@ -330,6 +330,7 @@ def dashboard_router(
                 for name, backend in config.backends.items()
             },
             "concurrency": config.runtime.concurrency,
+            "turn_concurrency": config.runtime.turn_concurrency,
             "concurrency_scope": "root executions; descendants share the root slot, including while waiting",
             "leases": leases,
             "generated_at": time.time(),

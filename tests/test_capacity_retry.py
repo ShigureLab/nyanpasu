@@ -125,7 +125,7 @@ async def test_unrelated_errors_are_not_retried(tmp_path, error):
 @pytest.mark.anyio
 async def test_backoff_releases_capacity_and_cleanup_cancels_retry(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_module, "CAPACITY_RETRY_DELAYS", (60,))
-    config = _config(tmp_path, concurrency=1)
+    config = _config(tmp_path, concurrency=1, turn_concurrency=1)
 
     class Backend(FakeCodex):
         async def run_turn(self, **kwargs):
@@ -187,7 +187,7 @@ async def test_restart_keeps_retry_deadline_count_and_session(tmp_path, monkeypa
 @pytest.mark.anyio
 async def test_child_capacity_retry_preserves_parent_wait_and_delivery(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_module, "CAPACITY_RETRY_DELAYS", (0,))
-    config = _config(tmp_path, concurrency=1)
+    config = _config(tmp_path, concurrency=1, turn_concurrency=1)
     parent_started, parent_release = asyncio.Event(), asyncio.Event()
     child_calls = 0
 

@@ -171,16 +171,15 @@ class CancellableCodex(FakeCodex):
         raise AssertionError("unreachable")
 
 
-def _config(tmp_path: Path, *, concurrency: int = 4) -> NyanpasuConfig:
+def _config(tmp_path: Path, **limits: int) -> NyanpasuConfig:
     return NyanpasuConfig(
         state_dir=tmp_path / "state",
         memory=MemoryConfig(enabled=False, consolidate=False),
         runtime=RuntimeConfig(
-            concurrency=concurrency,
-            coalesce_window_seconds=600,
             context_lease_seconds=60,
             context_lease_heartbeat_seconds=1,
             context_lease_wait_seconds=0.01,
+            **limits,
         ),
     )
 
@@ -888,10 +887,10 @@ async def test_restart_keeps_prepared_request_and_does_not_run_coalesced_childre
         config, worktrees=FakeWorktrees(tmp_path / "worktrees"), backends=fake_backends(config, InterruptedBackend())
     )
     first.add_task_preparer("demo", _prepare_demo)
-    first._semaphore = asyncio.Semaphore(0)
+    first._root_semaphore = asyncio.Semaphore(0)
     await first.submit(_merge_task("parent"))
     await first.submit(_merge_task("child"))
-    first._semaphore.release()
+    first._root_semaphore.release()
     await started.wait()
     await first.shutdown()
     backend = FakeCodex()
@@ -962,11 +961,11 @@ async def test_freeform_tasks_are_not_automatically_merged(tmp_path: Path) -> No
     agent = AgentService(
         config, store=store, worktrees=FakeWorktrees(tmp_path / "worktrees"), backends=fake_backends(config, codex)
     )
-    agent._semaphore = asyncio.Semaphore(0)
+    agent._root_semaphore = asyncio.Semaphore(0)
     first = await agent.submit(_task("task-1"))
     second = await agent.submit(_task("task-2"))
     assert "coalesced" not in first and "coalesced" not in second
-    agent._semaphore.release()
+    agent._root_semaphore.release()
     while agent._tasks:
         await asyncio.gather(*agent._tasks)
     assert len(codex.calls) == 2
@@ -1059,14 +1058,14 @@ def _review_task(plugin, action: str, sha: str) -> AgentTask:
 @pytest.mark.parametrize("reverse", [False, True])
 async def test_reviewer_merged_events_produce_one_coherent_turn(tmp_path: Path, monkeypatch, reverse: bool) -> None:
     agent, plugin, codex, _ = _review_setup(tmp_path, monkeypatch)
-    agent._semaphore = asyncio.Semaphore(0)
+    agent._root_semaphore = asyncio.Semaphore(0)
     tasks = [_review_task(plugin, "opened", "head-a"), _review_task(plugin, "synchronize", "head-b")]
     if reverse:
         tasks.reverse()
     await agent.submit(tasks[0])
     merged = await agent.submit(tasks[1])
     assert merged["coalesced"]
-    agent._semaphore.release()
+    agent._root_semaphore.release()
     await asyncio.gather(*agent._tasks)
 
     assert len(codex.prompts) == 1
@@ -1257,7 +1256,7 @@ async def test_backend_metadata_before_execution_and_after_coalescing(tmp_path: 
 
     config = _with_backend(_config(tmp_path), "claude")
     agent = AgentService(config)
-    agent._semaphore = asyncio.Semaphore(0)  # Keep submissions queued while inspecting their metadata.
+    agent._root_semaphore = asyncio.Semaphore(0)  # Keep submissions queued while inspecting their metadata.
     agent.add_task_preparer("demo", _prepare_demo)
     if existing_context:
         agent.store.upsert_context(

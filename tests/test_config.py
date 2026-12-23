@@ -11,6 +11,7 @@ from nyanpasu.config import (
     ModelSettings,
     NyanpasuConfig,
     ProcessConfig,
+    RuntimeConfig,
     ServerConfig,
     load_config,
 )
@@ -158,6 +159,12 @@ def test_server_token_rejects_invalid_values_without_disclosing_them(token):
     assert "secret" not in str(error.value)
 
 
+@pytest.mark.parametrize("value", [0, -1, True, 1.5])
+def test_turn_concurrency_must_be_a_positive_integer(value):
+    with pytest.raises(ValueError, match="turn_concurrency"):
+        RuntimeConfig.model_validate({"turn_concurrency": value})
+
+
 def test_load_config_and_nested_environment(tmp_path, monkeypatch):
     monkeypatch.setenv("NYANPASU_HOME", str(tmp_path))
     (tmp_path / "config.toml").write_text("""
@@ -183,15 +190,18 @@ github_login = "review-bot"
         "GH_TOKEN": EnvCommand(cmd=("missing-command", "--user", "review-bot"))
     }
     assert config.resolve_execution().model == "configured-model"
+    assert config.runtime.turn_concurrency == 32
     assert config.enabled_plugin_ids == ("github_reviewer",)
     assert config.plugins.settings["github_reviewer"]["github_login"] == "review-bot"
     monkeypatch.setenv("NYANPASU__BACKENDS__CODEX__DEFAULTS__MODEL", "env-model")
     monkeypatch.setenv("NYANPASU__RUNTIME__CONCURRENCY", "7")
+    monkeypatch.setenv("NYANPASU__RUNTIME__TURN_CONCURRENCY", "12")
     monkeypatch.setenv("NYANPASU__PLUGINS__ENABLED", "[]")
     config = load_config()
     assert config.resolve_execution().model == "env-model"
     assert config.resolve_execution().reasoning == "medium"
     assert config.runtime.concurrency == 7
+    assert config.runtime.turn_concurrency == 12
     assert config.enabled_plugin_ids == ()
 
 

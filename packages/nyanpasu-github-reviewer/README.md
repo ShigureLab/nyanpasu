@@ -173,7 +173,7 @@ Review prioritizes redundancy and applicable repository rules or meaningful conv
 
 CI owns broad regression testing. Reviews may run only a small handful of individually selected cases to settle concrete uncertainties; whole files/directories, suite runs and mutation campaigns are excluded. Parent and children reuse matching evidence rather than repeating each other's tests.
 
-One root task and all descendants consume one concurrency slot, including while the root waits. Children never request additional root slots. With concurrency 1, other root reviews wait for this tree to finish; asynchronous deep review removes the dependency on delivering the general result, not the root capacity limit. New events for the same PR remain serialized to protect its workspace. A resumed parent rechecks the head before using old evidence or publishing.
+One review tree consumes one `runtime.concurrency` slot, including while the root waits. With this limit set to 1, other root reviews wait for the entire tree, including asynchronous deep review, to finish. Each active reviewer, coordinator and rule worker also uses one shared `runtime.turn_concurrency` slot. A parent releases its turn slot while waiting for children. New events for the same PR remain serialized to protect its workspace. A resumed parent rechecks the head before using old evidence or publishing.
 
 ### Improvement suggestions
 
