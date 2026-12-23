@@ -93,6 +93,12 @@ class SubtaskRequest(NyanpasuModel):
     inputs: dict[str, Any] = Field(default_factory=dict, description="Plugin-specific structured child inputs.")
 
 
+class PersistentSubtask(SubtaskRequest):
+    """Plugin-prepared assignment sharing a role's conversation across root runs."""
+
+    identity_input: str | None = None
+
+
 class SubtaskFollowup(NyanpasuModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 

@@ -8,6 +8,7 @@ if TYPE_CHECKING:
 
 def revert_to_v6(conn: sqlite3.Connection) -> None:
     conn.executescript("""
+        DROP INDEX idx_task_context;
         DROP TRIGGER task_admitted;
         DROP TRIGGER task_transition;
         DROP TABLE task_transitions;

@@ -19,6 +19,7 @@ from nyanpasu.models import (
     DashboardSnapshot,
     DashboardTaskItem,
     DashboardTotals,
+    PersistentSubtask,
     SubtaskFollowup,
     SubtaskRequest,
     TaskAction,
@@ -319,20 +320,89 @@ class StateStore:
                     "source_plugin_id": original.metadata.get("plugin_id", original.metadata.get("source_plugin_id")),
                 },
             )
+            source = None
+            if isinstance(prepared, PersistentSubtask):
+                source = self._role_session(conn, parent, child, prepared)
+            return self._insert_subtask(conn, parent, child, original_request, source)
+
+    @staticmethod
+    def _role_session(
+        conn: sqlite3.Connection, parent: sqlite3.Row, child: AgentTask, prepared: PersistentSubtask
+    ) -> sqlite3.Row | None:
+        """Find the last assignment, including nested workers, in this root context's lifetime."""
+        root = StateStore._root_task(conn, parent["task_id"])
+        field = prepared.identity_input
+        # Keep the small tree on the outer side of the join. Otherwise SQLite
+        # can scan and decode every subtask in the database while holding the write lock.
+        source = conn.execute(
+            """WITH RECURSIVE tree(task_id,root_id) AS (
+                SELECT task_id,task_id FROM task_runs
+                WHERE context_key=? AND context_generation=? AND spawned_by_task_id IS NULL
+                UNION ALL SELECT t.task_id,tree.root_id FROM tree JOIN task_runs t ON t.spawned_by_task_id=tree.task_id
+            )
+            SELECT t.*,tree.root_id,c.lifecycle FROM tree CROSS JOIN task_runs t USING(task_id)
+            JOIN context_scopes c ON c.context_key=t.context_key AND c.generation=t.context_generation
+            WHERE t.spawned_by_task_id IS NOT NULL AND json_extract(t.task_json,'$.metadata.purpose')=?
+              AND json_extract(t.task_json,?) IS ?
+            ORDER BY t.created_at DESC,t.rowid DESC LIMIT 1""",
+            (
+                root["context_key"],
+                root["context_generation"],
+                prepared.purpose,
+                f"$.metadata.inputs.{field}" if field else None,
+                prepared.inputs[field] if field else None,
+            ),
+        ).fetchone()
+        if (
+            source is None
+            or source["root_id"] == root["task_id"]
+            or source["status"] != "completed"
+            or source["lifecycle"] != "closed"
+            or not source["thread_id"]
+        ):
+            return None
+        previous = AgentTask.model_validate_json(source["task_json"])
+        assert previous.execution is not None and child.execution is not None
+        if (
+            previous.metadata.get("source_plugin_id") != child.metadata["source_plugin_id"]
+            or previous.kind != child.kind
+            or previous.memory != child.memory
+            or previous.workspace_mode != child.workspace_mode
+            or (previous.workspace.key if previous.workspace else None)
+            != (child.workspace.key if child.workspace else None)
+            or source["backend"] != child.execution.backend
+            or previous.execution.driver != child.execution.driver
+        ):
+            return None
+        return source
+
+    @staticmethod
+    def _insert_subtask(
+        conn: sqlite3.Connection,
+        parent: sqlite3.Row,
+        child: AgentTask,
+        request: SubtaskRequest | SubtaskFollowup,
+        source: sqlite3.Row | None,
+    ) -> AgentTask:
+        if source is None:
             conn.execute(
                 """INSERT INTO context_scopes
                 (context_key,generation,parent_context_key,parent_generation) VALUES (?,1,?,?)""",
                 (child.context_key, parent["context_key"], parent["context_generation"]),
             )
-            return self._insert_subtask(conn, child, original_request)
-
-    @staticmethod
-    def _insert_subtask(
-        conn: sqlite3.Connection,
-        child: AgentTask,
-        request: SubtaskRequest | SubtaskFollowup,
-        thread_id: str | None = None,
-    ) -> AgentTask:
+        else:
+            # Only the conversation crosses assignments. Rebind cleanup to the current owner.
+            child = child.model_copy(
+                update={
+                    "context_key": source["context_key"],
+                    "context_generation": source["context_generation"] + 1,
+                }
+            )
+            conn.execute(
+                """UPDATE context_scopes SET lifecycle='active',generation=?,parent_context_key=?,parent_generation=?
+                WHERE context_key=?""",
+                (child.context_generation, parent["context_key"], parent["context_generation"], child.context_key),
+            )
         assert child.execution is not None
         now = time.time()
         conn.execute(
@@ -349,7 +419,7 @@ class StateStore:
                 child.execution.backend,
                 child.spawned_by_task_id,
                 child.context_generation,
-                thread_id,
+                source["thread_id"] if source else None,
             ),
         )
         conn.execute(
@@ -361,11 +431,12 @@ class StateStore:
     @staticmethod
     def _latest_child_round(conn: sqlite3.Connection, parent_id: str, target: str) -> sqlite3.Row:
         row = conn.execute(
-            f"""SELECT r.*, c.lifecycle FROM task_runs target JOIN context_scopes c USING(context_key)
+            f"""WITH owners AS ({SUBTASK_OWNER_ROUNDS})
+            SELECT r.*, c.lifecycle FROM task_runs target JOIN context_scopes c USING(context_key)
             JOIN task_runs r ON r.context_key=c.context_key AND r.context_generation=c.generation
-            WHERE target.task_id=? AND target.spawned_by_task_id IN ({SUBTASK_OWNER_ROUNDS})
-            AND r.spawned_by_task_id IS NOT NULL AND r.action='run'""",
-            (target, parent_id),
+            WHERE target.task_id=? AND target.spawned_by_task_id IN owners
+            AND r.spawned_by_task_id IN owners AND r.action='run'""",
+            (parent_id, target),
         ).fetchone()
         if row is None:
             raise ValueError("followup requires a direct child of this parent task")
@@ -396,36 +467,33 @@ class StateStore:
                 raise ValueError("the configured backend has changed; create a new child to use the new backend")
             if previous.workspace is not None and not previous.workspace.revision:
                 raise ValueError("child has no recorded repository revision to restore")
-            generation = previous.context_generation + 1
-            conn.execute(
-                "UPDATE context_scopes SET lifecycle='active', generation=?, parent_generation=? WHERE context_key=?",
-                (
-                    generation,
-                    parent["context_generation"],
-                    previous.context_key,
-                ),
-            )
             child = previous.model_copy(
                 update={
                     "task_id": str(uuid4()),
                     "prompt": request.message,
                     "execution": execution,
-                    "context_generation": generation,
                     "spawned_by_task_id": parent_id,
                     "metadata": {**previous.metadata, "followup_of": source["task_id"]},
                 }
             )
-            return self._insert_subtask(conn, child, request, source["thread_id"])
+            return self._insert_subtask(conn, parent, child, request, source)
 
     def root_task_id(self, task_id: str) -> str:
         with self._connect() as conn:
-            while True:
-                row = conn.execute("SELECT spawned_by_task_id FROM task_runs WHERE task_id=?", (task_id,)).fetchone()
-                if row is None:
-                    raise ValueError("unknown task")
-                if row["spawned_by_task_id"] is None:
-                    return task_id
-                task_id = row["spawned_by_task_id"]
+            return self._root_task(conn, task_id)["task_id"]
+
+    @staticmethod
+    def _root_task(conn: sqlite3.Connection, task_id: str) -> sqlite3.Row:
+        while True:
+            row = conn.execute(
+                "SELECT task_id,spawned_by_task_id,context_key,context_generation FROM task_runs WHERE task_id=?",
+                (task_id,),
+            ).fetchone()
+            if row is None:
+                raise ValueError("unknown task")
+            if row["spawned_by_task_id"] is None:
+                return row
+            task_id = row["spawned_by_task_id"]
 
     @staticmethod
     def _descendants(conn: sqlite3.Connection, task_id: str, previous_rounds: bool = False) -> list[sqlite3.Row]:

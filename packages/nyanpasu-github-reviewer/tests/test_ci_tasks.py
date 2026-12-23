@@ -9,7 +9,7 @@ import pytest
 from gh_slate.cli import build_parser
 
 from nyanpasu.config import NyanpasuConfig
-from nyanpasu.models import AgentContext, AgentTask, SubtaskRequest, TaskAction
+from nyanpasu.models import AgentContext, AgentTask, PersistentSubtask, SubtaskRequest, TaskAction
 from nyanpasu.store import StateStore
 from nyanpasu.targets import ExecutionOverride
 from nyanpasu_github_reviewer.ci import CIFailure, CISnapshot
@@ -364,6 +364,7 @@ async def test_ci_child_pins_failed_executions_and_uses_configured_fast_model_wi
     prepared = await plugin.prepare_subtask(parent, request)
     execution = plugin.runtime.config.resolve_execution(prepared.kind, prepared.execution)
 
+    assert isinstance(prepared, PersistentSubtask)
     assert prepared.kind == "github_reviewer.ci-analysis"
     assert prepared.revision == HEAD
     assert prepared.inputs["ci_snapshot"]["fingerprint"] == snapshot().fingerprint

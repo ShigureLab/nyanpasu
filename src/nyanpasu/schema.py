@@ -5,7 +5,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     import sqlite3
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
+TASK_CONTEXT_INDEX = "CREATE INDEX idx_task_context ON task_runs(context_key, context_generation)"
 
 
 def _install_task_history(conn: sqlite3.Connection) -> None:
@@ -152,6 +153,9 @@ def initialize(conn: sqlite3.Connection) -> None:
             if version == 6:
                 _install_task_history(conn)
                 version = 7
+            if version == 7:
+                conn.execute(TASK_CONTEXT_INDEX)
+                version = 8
             if version != SCHEMA_VERSION:
                 raise ValueError(f"Unsupported state schema version {version}; expected {SCHEMA_VERSION}")
         else:
@@ -159,4 +163,5 @@ def initialize(conn: sqlite3.Connection) -> None:
                 if statement.strip():
                     conn.execute(statement)
             _install_task_history(conn)
+            conn.execute(TASK_CONTEXT_INDEX)
         conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")

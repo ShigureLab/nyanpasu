@@ -511,7 +511,11 @@ class AgentService:
 
     async def _stop_descendants(self, task_id: str) -> None:
         children = await to_thread.run_sync(self.store.subtasks, task_id)
-        await self.stop_tasks([child.task_id for child in children])
+        # A completed runner may still be archiving or removing its checkout. Join
+        # it via the context lock below instead of interrupting its cleanup.
+        await self.stop_tasks(
+            [child.task_id for child in children if child.status not in {TaskStatus.COMPLETED, TaskStatus.FAILED}]
+        )
         for child in reversed(children):
             task = await to_thread.run_sync(self.store.task_request, child.task_id)
             async with self._context_execution(task):
@@ -548,11 +552,9 @@ class AgentService:
     async def _run_context_task(self, task: AgentTask, record: TaskRunSummary) -> TaskRunResult | None:
         started_at = time.monotonic()
         existing = await to_thread.run_sync(self.store.get_context, task.context_key)
-        first_followup_turn = bool(
-            task.spawned_by_task_id and task.metadata.get("followup_of") and record.turn_id is None
-        )
-        # A follow-up inherits the native ID at admission, before it owns a bound workspace.
-        recovering = record.thread_id is not None and (not first_followup_turn or bool(existing and existing.thread_id))
+        # A continued child inherits the native ID at admission, before it owns a bound workspace.
+        first_child_turn = bool(task.spawned_by_task_id and task.context_generation > 1 and record.turn_id is None)
+        recovering = record.thread_id is not None and (not first_child_turn or bool(existing and existing.thread_id))
         assert task.execution is not None
         execution = task.execution
         backend_name = execution.backend
@@ -607,7 +609,7 @@ class AgentService:
                 raise RuntimeError("Cannot resume task: its event workspace is unavailable")
         else:
             context, event_worktree = await self._prepare_workspace(task, existing)
-            if first_followup_turn:
+            if first_child_turn:
                 context = replace_context(context, thread_id=record.thread_id)
             if (
                 task.spawned_by_task_id
@@ -637,6 +639,11 @@ class AgentService:
             event_worktree=event_worktree,
             session_worktree=context.session_worktree,
         )
+        if first_child_turn and not task.metadata.get("followup_of"):
+            prompt = (
+                "New assignment in a fresh workspace. Prior work is background only. "
+                "Use the current task controls and submit a new result.\n\n" + prompt
+            )
         if handoff_from is not None:
             prompt += await self._backend_handoff(handoff_from)
         delivered = tuple(await to_thread.run_sync(self.store.pending_subtask_deliveries, task.task_id))
@@ -696,7 +703,7 @@ class AgentService:
                 role_instructions = self._runtime_instructions(task)
                 run_turn = backend.run_turn
                 if isinstance(backend, CodexAppServerBackend):
-                    if first_followup_turn:
+                    if first_child_turn:
                         assert context.thread_id is not None
                         await backend.ensure_unarchived(context.thread_id)
                     run_turn = functools.partial(

@@ -364,17 +364,7 @@ async def test_correctness_review_returns_independent_evidence_to_the_same_paren
         await agent.shutdown()
 
 
-@pytest.mark.anyio
-async def test_review_inventory_bounds_children_without_placement_decisions(tmp_path):
-    task, _, _, _ = scoped_task(tmp_path)
-    config = _config(tmp_path)
-    config = config.model_copy(update={"memory": config.memory.model_copy(update={"enabled": True})})
-    config.tasks.kinds["github_reviewer.codenip"] = TaskPolicy(
-        execution={"model": "gpt-6.2-sol", "reasoning": "medium"}
-    )
-    config.tasks.kinds["github_reviewer.codenip-rule"] = TaskPolicy(
-        execution={"model": "gpt-6-luna", "reasoning": "xhigh"}
-    )
+def codenip_skill(tmp_path):
     skill = tmp_path / "skills" / "codenip" / "SKILL.md"
     rule = skill.parent / "rules/reuse-existing-operation/rule.md"
     pr_rule = skill.parent / "rules/substantiate-a-pr-equivalence-claim/rule.md"
@@ -389,6 +379,21 @@ async def test_review_inventory_bounds_children_without_placement_decisions(tmp_
     )
     rule.write_text("---\nid: REF001\n---\n\n# Reuse an existing operation\n")
     pr_rule.write_text("---\nid: PR001\n---\n\n# Check PR description\n")
+    return skill, rule
+
+
+@pytest.mark.anyio
+async def test_review_inventory_bounds_children_without_placement_decisions(tmp_path):
+    task, _, _, _ = scoped_task(tmp_path)
+    config = _config(tmp_path)
+    config = config.model_copy(update={"memory": config.memory.model_copy(update={"enabled": True})})
+    config.tasks.kinds["github_reviewer.codenip"] = TaskPolicy(
+        execution={"model": "gpt-6.2-sol", "reasoning": "medium"}
+    )
+    config.tasks.kinds["github_reviewer.codenip-rule"] = TaskPolicy(
+        execution={"model": "gpt-6-luna", "reasoning": "xhigh"}
+    )
+    skill, rule = codenip_skill(tmp_path)
     inventory = build_inventory(config, task)
     task = task.model_copy(update={"metadata": {**task.metadata, "review_inventory": inventory}})
 

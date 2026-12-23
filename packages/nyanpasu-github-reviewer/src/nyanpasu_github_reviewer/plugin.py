@@ -20,7 +20,15 @@ from nyanpasu_memory.store import MemoryAccess, MemoryService, Participation
 
 from nyanpasu.control_tools import EmptyInput, ToolSpec
 from nyanpasu.git_ops import safe_slug
-from nyanpasu.models import AgentContext, AgentTask, SubtaskRequest, TaskAction, TaskStatus, WorkspaceRef
+from nyanpasu.models import (
+    AgentContext,
+    AgentTask,
+    PersistentSubtask,
+    SubtaskRequest,
+    TaskAction,
+    TaskStatus,
+    WorkspaceRef,
+)
 from nyanpasu.store import StateStore
 from nyanpasu_github_reviewer.base_refresh import is_base_refresh
 from nyanpasu_github_reviewer.ci import CISnapshot, fetch_ci_snapshot
@@ -396,8 +404,13 @@ class GitHubReviewerPlugin:
                     f"move {', '.join(sorted(extra))} into the self-contained prompt and retry the create request"
                 )
         if request.purpose == "ci-analysis":
-            return await asyncio.to_thread(self._prepare_ci_subtask, parent, request)
-        return await asyncio.to_thread(self._prepare_scoped_subtask, parent, request)
+            prepared = await asyncio.to_thread(self._prepare_ci_subtask, parent, request)
+        else:
+            prepared = await asyncio.to_thread(self._prepare_scoped_subtask, parent, request)
+        if prepared.purpose in CODENIP_PURPOSES or prepared.purpose in {"correctness-review", "ci-analysis"}:
+            identity = "rule_id" if prepared.purpose == "codenip-rule" else None
+            return PersistentSubtask(**prepared.model_dump(), identity_input=identity)
+        return prepared
 
     def _prepare_ci_subtask(self, parent: AgentTask, request: SubtaskRequest) -> SubtaskRequest:
         assert self.config is not None
