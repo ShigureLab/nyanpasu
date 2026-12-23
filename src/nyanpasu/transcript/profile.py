@@ -100,7 +100,7 @@ def _phases(start: float, end: float, changes: list[sqlite3.Row], turns: list[fl
     return phases
 
 
-def session_profile(conn: sqlite3.Connection, session_id: str) -> SessionProfile:
+def session_profile(conn: sqlite3.Connection, session_id: str) -> tuple[SessionProfile, list[sqlite3.Row]]:
     """Read one scheduler snapshot, without loading native logs or child results."""
     backend, sep, thread = session_id.partition(":")
     if not sep:
@@ -129,10 +129,12 @@ def session_profile(conn: sqlite3.Connection, session_id: str) -> SessionProfile
         "SELECT * FROM task_transitions WHERE task_id IN (SELECT value FROM json_each(?)) ORDER BY rowid", (ids,)
     ):
         changes[row["task_id"]].append(row)
-    for row in conn.execute(
-        "SELECT task_id,started_at FROM task_turns WHERE task_id IN (SELECT value FROM json_each(?)) ORDER BY started_at",
+    bindings = conn.execute(
+        """SELECT task_id,backend,thread_id,turn_id,started_at FROM task_turns
+           WHERE task_id IN (SELECT value FROM json_each(?)) ORDER BY started_at,rowid""",
         (ids,),
-    ):
+    ).fetchall()
+    for row in bindings:
         turns[row["task_id"]].append(row["started_at"])
     inputs = conn.execute(
         """SELECT task_id,coalesced_into,created_at,task_json FROM task_runs
@@ -173,4 +175,4 @@ def session_profile(conn: sqlite3.Connection, session_id: str) -> SessionProfile
                 error=_error(row["error"]) if row["status"] in {"failed", "cancelled"} else None,
             )
         )
-    return SessionProfile(streams=streams)
+    return SessionProfile(streams=streams), bindings

@@ -88,7 +88,9 @@ def dashboard_router(
     @router.get("/sessions/{session_id}/profile", response_model=SessionProfile)
     def profile(session_id: str):
         with reader.connect() as conn:
-            return session_profile(conn, session_id)
+            snapshot, bindings = session_profile(conn, session_id)
+        usage_reader.add_profile_usage(snapshot, bindings)
+        return snapshot
 
     @router.get("/sessions/{session_id}/prompts", response_model=list[TranscriptEntry])
     async def prompts(session_id: str):

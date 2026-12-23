@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
+from nyanpasu.transcript.agy import user_request
 from nyanpasu.transcript.models import ModelUsageTotals
 
 if TYPE_CHECKING:
@@ -16,7 +17,7 @@ if TYPE_CHECKING:
 
 CODEX_USAGE = re.compile(rb'"type"\s*:\s*"(session_meta|turn_context|task_started|token_usage_record|token_count)"')
 CLAUDE_USAGE = re.compile(rb'"type"\s*:\s*"assistant"')
-AGY_USAGE = re.compile(rb'"type"\s*:\s*"(PLANNER_RESPONSE|CHECKPOINT)"')
+AGY_USAGE = re.compile(rb'"type"\s*:\s*"(USER_INPUT|PLANNER_RESPONSE|CHECKPOINT)"')
 CODEX_TOKEN_FIELDS = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens")
 
 
@@ -26,6 +27,7 @@ class Call:
     model: str | None
     tokens: ModelUsageTotals
     provider: str | None = None
+    turn_id: str | None = None
 
 
 def number(record: dict, key: str) -> int:
@@ -131,10 +133,14 @@ def codex_calls(lines: Iterable[bytes], thread_id: str, state: CodexLog | None =
     # Modern rollouts retain individual responses (including compaction), alongside
     # UI snapshots. A legacy turn only has cumulative counters.
     for call_turn, call in state.explicit:
-        yield replace(call, model=state.models.get(call_turn, call.model) if call_turn is not None else call.model)
+        yield replace(
+            call,
+            model=state.models.get(call_turn, call.model) if call_turn is not None else call.model,
+            turn_id=call_turn,
+        )
     state.snapshots = [(turn, call) for turn, call in state.snapshots if turn not in state.explicit_turns]
-    for _, call in state.snapshots:
-        yield call
+    for call_turn, call in state.snapshots:
+        yield replace(call, turn_id=call_turn)
 
 
 class ClaudeLog(BaseModel):
@@ -164,6 +170,7 @@ def claude_calls(lines: Iterable[bytes], thread_id: str, state: ClaudeLog | None
 
 
 class AgyLog(BaseModel):
+    turn_id: str | None = None
     planner_model: str | None = None
     calls: list[Call] = Field(default_factory=list)
 
@@ -172,6 +179,13 @@ def agy_calls(lines: Iterable[bytes], state: AgyLog | None = None) -> Iterable[C
     state = state or AgyLog()
     for record in records(lines, AGY_USAGE):
         kind = record.get("type")
+        if kind == "USER_INPUT":
+            # AGY timestamps are rounded to seconds. The first response can predate
+            # the scheduler's millisecond receipt even though it belongs to this turn.
+            if type(record.get("step_index")) is not int:
+                raise ValueError("Invalid agy user input step")
+            state.turn_id, _, _ = user_request(record.get("content", ""), str(record["step_index"]))
+            continue
         if kind not in {"PLANNER_RESPONSE", "CHECKPOINT"}:
             continue
         model = record.get("model")
@@ -185,5 +199,5 @@ def agy_calls(lines: Iterable[bytes], state: AgyLog | None = None) -> Iterable[C
         read = number(record, "cache_read_tokens")
         tokens = token_use(number(record, "input_tokens") + read, read, 0, number(record, "output_tokens"))
         if tokens.input_tokens or tokens.output_tokens:
-            state.calls.append(Call(call_time(record, "created_at"), model, tokens, "agy"))
+            state.calls.append(Call(call_time(record, "created_at"), model, tokens, "agy", state.turn_id))
     return state.calls

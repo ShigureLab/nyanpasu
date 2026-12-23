@@ -5,6 +5,7 @@ import { Status } from './Entry';
 import { openTask } from './SessionTasks';
 import { Time } from './Time';
 import { StreamChart, profileTooltip } from './ProfileChart';
+import { TokenSummary } from './ProfileUsage';
 import {
   Activity,
   Failures,
@@ -69,6 +70,7 @@ function Timeline({ streams, navigate }: { streams: ProfileStream[]; navigate: N
   const span = end - start;
 
   const overlap = coverage(children);
+  const running = visible.flatMap((s) => s.phases.filter((p) => p.state === 'running'));
   const phases = new Set(visible.flatMap((s) => s.phases.map((p) => p.state)));
   const events = inputEvents(streams).filter(({ stream }) => all || visible.includes(stream));
   const merged = events.filter(({ input }) => input.route !== 'trigger').length;
@@ -180,6 +182,10 @@ function Timeline({ streams, navigate }: { streams: ProfileStream[]; navigate: N
             <small>Subtask overlap</small>
             <strong>{elapsed(overlap.parallel)}</strong>
           </div>
+          <div data-tip="Time with at least two streams in the Running phase, including parent tasks. Excludes queues, setup and waits.">
+            <small>Run overlap</small>
+            <strong>{running.length ? elapsed(coverage(running).parallel) : '—'}</strong>
+          </div>
           <div>
             <small>Peak open subtasks</small>
             <strong>{overlap.peak}</strong>
@@ -191,9 +197,11 @@ function Timeline({ streams, navigate }: { streams: ProfileStream[]; navigate: N
             </strong>
           </div>
         </div>
+        <TokenSummary streams={visible} subtasks={children} />
         <Failures streams={visible} onSelect={selectStream} />
         <InputEvents events={events} links={links} />
         <div className="profile-legend">
+          {children.length > 0 && <span className="launch-key">↓ Launch subtask</span>}
           {Object.entries(labels)
             .filter(([key]) => phases.has(key as TaskPhase['state']))
             .map(([key, label]) => (
@@ -224,14 +232,23 @@ function Timeline({ streams, navigate }: { streams: ProfileStream[]; navigate: N
           onSelect={selectStream}
         />
         <div className="profile-note">
+          {children.length > 0 &&
+            'Hover a launch or wait to trace its children. Arrows point down at admission and back at completion during a wait. '}
           {lanes.some((lane) => lane.tasks.length > 1) &&
             'Each session shares one row. Click a segment for task details. '}
-          Overlap includes queued and waiting subtasks. Running includes tools and backend time.
+          Subtask overlap includes queues and waits. Run overlap counts simultaneous running time,
+          including tools. Token bars use recorded call times. Costs are API estimates.
           {phases.has('untracked') &&
             ' Tinted bars show elapsed time without phase history. Dots precede the first recorded turn.'}
         </div>
       </div>
-      <StreamDetails stream={selected} streams={streams} start={start} navigate={navigate} />
+      <StreamDetails
+        stream={selected}
+        streams={visible}
+        start={start}
+        navigate={navigate}
+        onSelect={selectStream}
+      />
     </section>
   );
 }
@@ -241,12 +258,15 @@ function StreamDetails({
   streams,
   start,
   navigate,
+  onSelect,
 }: {
   stream: ProfileStream;
   streams: ProfileStream[];
   start: number;
   navigate: Navigate;
+  onSelect: (id: string) => void;
 }) {
+  const waits = s.phases.filter((p) => p.state === 'waiting');
   return (
     <section
       className="profile-box stream-detail"
@@ -286,14 +306,21 @@ function StreamDetails({
         <span>
           Turns <b>{s.turns.length}</b>
         </span>
-        {s.turns.length > 0 && (
+        {s.phases.some((p) => p.state === 'running') && (
           <span>
-            After first turn <b>{elapsed(s.end - s.turns[0])}</b>
+            Running{' '}
+            <b>{elapsed(coverage(s.phases.filter((p) => p.state === 'running')).covered)}</b>
+          </span>
+        )}
+        {waits.length > 0 && (
+          <span>
+            Waiting <b>{elapsed(coverage(waits).covered)}</b>
           </span>
         )}
       </div>
+      {s.calls.length > 0 && <TokenSummary streams={[s]} subtasks={[]} />}
       {s.error && <p className="error-text">{s.error}</p>}
-      <Activity stream={s} streams={streams} start={start} />
+      <Activity stream={s} streams={streams} start={start} onSelect={onSelect} />
     </section>
   );
 }

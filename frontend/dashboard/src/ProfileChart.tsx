@@ -1,6 +1,16 @@
-import type { PointerEvent } from 'react';
+import { useState, type PointerEvent } from 'react';
 import type { ProfileStream } from './api-types';
 import { Status } from './Entry';
+import {
+  FlowLines,
+  launchTip,
+  plotLayout,
+  relatedTasks,
+  waitTip,
+  type Focus,
+} from './ProfileLinks';
+import { TokenCount, TokenTrack, usageTip } from './ProfileUsage';
+import { totalUsage } from './profile-usage';
 import {
   eventProps,
   eventTitle,
@@ -11,6 +21,7 @@ import {
 } from './ProfileEvents';
 import {
   coverage,
+  cluster,
   elapsed,
   type SessionLane,
   eventClusters,
@@ -31,10 +42,12 @@ export function profileTooltip(e: PointerEvent, tip: HTMLDivElement) {
   if (tip.hidden) return;
   if (tip.textContent !== content) tip.textContent = content!;
   const x = Math.min(e.clientX + 16, window.innerWidth - tip.offsetWidth - 8);
+  const above = e.clientY - tip.offsetHeight - 16;
+  const preferAbove = (e.target as Element).closest('.launch-mark,[data-wait]');
   const y =
-    e.clientY + 16 + tip.offsetHeight < window.innerHeight
-      ? e.clientY + 16
-      : e.clientY - tip.offsetHeight - 16;
+    (preferAbove && above > 8) || e.clientY + 16 + tip.offsetHeight >= window.innerHeight
+      ? above
+      : e.clientY + 16;
   tip.style.left = Math.max(8, x) + 'px';
   tip.style.top = Math.max(8, y) + 'px';
 }
@@ -69,12 +82,15 @@ function turnTip(stream: ProfileStream, index: number, events: InputEvent[]) {
   const at = stream.turns[index];
   const previous = stream.turns[index - 1] ?? -Infinity;
   const arrived = events.filter(({ input }) => previous < input.at && input.at <= at);
+  const wait = stream.phases.find((p) => p.state === 'waiting' && p.end <= at && p.end > previous);
   return [
     `${streamName(stream.title)} · Turn ${index + 1} started`,
     `${time(at)}   ·   +${elapsed(at - stream.start)} in stream`,
+    ...(wait ? ['Resumed ' + elapsed(at - wait.end) + ' after wait ended'] : []),
     arrived.length
       ? 'Inputs before this turn   ' + arrived.map((e) => e.id).join(', ')
       : 'No new inputs before this turn',
+    usageTip(totalUsage(stream.calls.filter((c) => c.turn === index + 1))),
   ].join('\n');
 }
 
@@ -91,7 +107,7 @@ function scale(view: TimeRange) {
       width: ((Math.min(p.end, view.end) - start) / duration) * 100 + '%',
     };
   };
-  return { duration, left, rect, visible, intersects };
+  return { duration, left, rect, visible, intersects, x };
 }
 
 type ChartProps = AxisProps & {
@@ -109,7 +125,11 @@ export function StreamChart(props: ChartProps) {
   const { left, rect, visible, intersects } = axis;
   const streams = lanes.flatMap((lane) => lane.tasks);
   const gaps = idleGaps(streams);
-  const names = new Map(streams.map((s) => [s.task_id, streamName(s.title)]));
+  const layout = plotLayout(lanes);
+  const [hover, setHover] = useState<Focus>();
+  const [pinned, setPinned] = useState<Focus>();
+  const focus = hover ?? (pinned?.task === selected.task_id ? pinned : { task: selected.task_id });
+  const { edges, related } = relatedTasks(focus, layout);
   const active = events.find((e) => e.id === links.active && visible(e.input.at));
   const span = view.end - view.start;
   const total = bounds.end - bounds.start;
@@ -180,25 +200,36 @@ export function StreamChart(props: ChartProps) {
           </div>
           <span>Status</span>
           <span>Elapsed</span>
+          <span>Tokens</span>
         </div>
+        {streams.some((s) => s.calls.length > 0) && (
+          <TokenTrack streams={streams} view={view} width={width} />
+        )}
       </div>
-      <div className="profile-plot">
-        {lanes.map((lane) => (
+      <div className="profile-plot" onPointerLeave={() => setHover(undefined)}>
+        {layout.rows.map((row) => (
           <StreamLane
-            key={lane.tasks[0].task_id}
-            lane={lane}
+            key={row.lane.tasks[0].task_id}
+            row={row}
             axis={axis}
-            names={names}
-            inputs={events.filter((e) => lane.tasks.includes(e.stream))}
+            layout={layout}
+            related={related}
+            focus={focus}
+            hover={setHover}
+            inputs={events.filter((e) => row.lane.tasks.includes(e.stream))}
             links={links}
             selected={selected}
-            onSelect={onSelect}
+            onSelect={(selection) => {
+              setPinned(selection);
+              onSelect(selection.task);
+            }}
             width={width}
             onZoom={(at, duration) => onView(timeWindow(bounds, at - duration / 2, duration))}
           />
         ))}
         <div className="profile-grid profile-overlay">
           <div className="plot-guides">
+            <FlowLines layout={layout} edges={edges} view={view} width={width} />
             {gaps.filter(intersects).map((gap) => (
               <div key={gap.start} className="profile-gap" style={rect(gap)} data-tip={gapTip(gap)}>
                 <span>Idle · {elapsed(gap.end - gap.start)}</span>
@@ -218,19 +249,26 @@ export function StreamChart(props: ChartProps) {
   );
 }
 
-type LaneProps = Pick<ChartProps, 'selected' | 'onSelect' | 'links'> & {
-  lane: SessionLane;
+type LaneProps = Pick<ChartProps, 'selected' | 'links'> & {
+  row: ReturnType<typeof plotLayout>['rows'][number];
   axis: ReturnType<typeof scale>;
-  names: Map<string, string>;
+  layout: ReturnType<typeof plotLayout>;
+  related: Set<string>;
+  focus: Focus;
+  hover: (focus?: Focus) => void;
+  onSelect: (focus: Focus) => void;
   inputs: InputEvent[];
   width: number;
   onZoom: (at: number, duration: number) => void;
 };
 
 function StreamLane({
-  lane,
+  row,
   axis,
-  names,
+  layout,
+  related,
+  focus,
+  hover,
   inputs,
   links,
   selected,
@@ -238,10 +276,9 @@ function StreamLane({
   width,
   onZoom,
 }: LaneProps) {
-  const { depth, tasks, levels } = lane;
+  const { depth, tasks } = row.lane;
   const markers = inputs.filter(({ input }) => axis.visible(input.at));
   const clusters = eventClusters(markers, axis.duration / width);
-  const extra = inputs.length ? 15 : 0;
   const failed = tasks.filter((s) => s.status === 'failed');
   const current =
     failed.at(-1) ??
@@ -257,22 +294,27 @@ function StreamLane({
   const active = tasks.includes(selected);
 
   return (
-    <div className="profile-stream">
+    <div className="profile-stream" onPointerLeave={() => hover(undefined)}>
       <button
         className="profile-row"
         data-stream={streamColor(tasks[0])}
         data-status={current.status}
         aria-pressed={active}
-        style={{ height: 36 + extra + Math.max(...levels) * 22 }}
-        onClick={(e) =>
-          onSelect(
-            (e.target as Element).closest<HTMLElement>('[data-task]')?.dataset.task ??
-              current.task_id,
-          )
-        }
+        style={{ height: row.height }}
+        data-related={tasks.some((t) => related.has(t.task_id))}
+        onClick={(e) => {
+          const target = e.target as Element;
+          const wait = target.closest<HTMLElement>('[data-wait]')?.dataset.wait;
+          onSelect({
+            task: target.closest<HTMLElement>('[data-task]')?.dataset.task ?? current.task_id,
+            wait: wait === undefined ? undefined : Number(wait),
+          });
+        }}
       >
         <span
           className="stream-label"
+          onPointerEnter={() => hover({ task: current.task_id })}
+          onPointerLeave={() => hover(undefined)}
           style={{ paddingLeft: depth * 14 }}
           data-tip={
             tasks.length === 1
@@ -292,15 +334,20 @@ function StreamLane({
             <TaskSegment
               key={s.task_id}
               stream={s}
-              top={extra + levels[i] * 22}
-              names={names}
+              top={row.tops[i]}
+              layout={layout}
+              focus={focus}
+              hover={hover}
+              width={width}
+              onZoom={onZoom}
               axis={axis}
               inputs={inputs.filter((event) => event.stream === s)}
               highlight={
-                tasks.length > 1 &&
-                (links.active
-                  ? inputs.some((e) => e.stream === s && e.id === links.active)
-                  : s === selected)
+                (related.has(s.task_id) && focus.task !== s.task_id) ||
+                (tasks.length > 1 &&
+                  (links.active
+                    ? inputs.some((e) => e.stream === s && e.id === links.active)
+                    : s === selected))
               }
             />
           ))}
@@ -312,7 +359,8 @@ function StreamLane({
             <Status state={current.status} />
           )}
         </span>
-        <span>{elapsed(duration)}</span>
+        <span className="lane-elapsed">{elapsed(duration)}</span>
+        <TokenCount streams={tasks} />
       </button>
       {markers.length > 0 && width > 0 && (
         <div className="profile-grid profile-overlay">
@@ -370,11 +418,15 @@ function StreamLane({
 function TaskSegment({
   stream: s,
   top,
-  names,
+  layout,
+  hover,
+  focus,
+  width,
+  onZoom,
   axis,
   inputs,
   highlight,
-}: Pick<LaneProps, 'names' | 'axis' | 'inputs'> & {
+}: Pick<LaneProps, 'layout' | 'axis' | 'inputs' | 'hover' | 'focus' | 'width' | 'onZoom'> & {
   stream: ProfileStream;
   top: number;
   highlight: boolean;
@@ -383,24 +435,74 @@ function TaskSegment({
   if (!intersects(s) && !visible(s.end) && !visible(s.start)) return null;
   const first = { start: s.start, end: s.turns[0] };
   const name = streamName(s.title);
+  const children = layout.children.get(s.task_id) ?? [];
+  const launches = cluster(
+    children.filter((c) => visible(c.start)),
+    (c) => c.start,
+    (82 * axis.duration) / width,
+  );
+  const normal = { task: s.task_id };
   return (
-    <span className="profile-segment" data-task={s.task_id} data-status={s.status} style={{ top }}>
+    <span
+      className="profile-segment"
+      data-task={s.task_id}
+      data-status={s.status}
+      style={{ top }}
+      onPointerEnter={() => hover(normal)}
+      onPointerLeave={() => hover(undefined)}
+    >
       {highlight && <i className="segment-highlight" style={rect(s)} />}
+      {launches.map((group) => {
+        const child = group[0];
+        const spread = group.at(-1)!.start - child.start;
+        const zoom = spread > 0 && axis.duration > 0.101 && group.length > 1;
+        return (
+          <span
+            key={child.task_id}
+            className="launch-mark"
+            data-task={child.task_id}
+            style={{ left: left(child.start) }}
+            data-end={(1 - axis.x(child.start)) * width < 78}
+            data-tip={launchTip(s, group, zoom)}
+            onPointerEnter={() => hover({ task: s.task_id, launches: group.map((c) => c.task_id) })}
+            onClick={(e) => {
+              if (!zoom) return;
+              e.stopPropagation();
+              hover(undefined);
+              onZoom(child.start + spread / 2, Math.max(0.1, spread * 1.6));
+            }}
+          >
+            <b>↓ Launch{group.length > 1 ? ' ×' + group.length : ''}</b>
+          </span>
+        );
+      })}
       {s.phases.filter(intersects).map((p, i) => (
         <i
           key={i}
           data-phase={p.state}
+          data-wait={p.state === 'waiting' ? p.start : undefined}
+          data-brief={p.state === 'waiting' && (p.end - p.start) * width < 12 * axis.duration}
+          data-focused={p.state === 'waiting' && focus.task === s.task_id && focus.wait === p.start}
+          onPointerEnter={() =>
+            hover(p.state === 'waiting' ? { task: s.task_id, wait: p.start } : normal)
+          }
           style={rect(p)}
           data-tip={[
             `${name} · ${phaseLabels[p.state]}`,
             interval(p.start, p.end),
             p.state === 'untracked' && 'No phase history recorded for this interval.',
-            p.waiting_for.length &&
-              'Waiting for ' + p.waiting_for.map((id) => names.get(id) ?? id).join(', '),
+            p.state === 'waiting' && waitTip(p, layout.tasks),
+            p.state === 'waiting' && s.status === 'waiting' && p.end === s.end && 'Still waiting',
           ]
             .filter(Boolean)
             .join('\n')}
-        />
+        >
+          {p.state === 'waiting' && (
+            <span className="wait-label">
+              Wait {p.wait_mode} · {elapsed(p.end - p.start)}
+            </span>
+          )}
+        </i>
       ))}
       {s.phases[0]?.state === 'untracked' && first.end < s.phases[0].end && intersects(first) && (
         <i

@@ -452,3 +452,150 @@ def test_estimated_api_cost_uses_provider_rates_and_openai_prompt_size():
     assert estimate_api_cost("agy", "gemini-4-neon-preview", usage) is None
     assert estimate_api_cost("proxy", "gpt-6.2-sol", usage) is None
     assert estimate_api_cost("openai", "unknown-model", usage) is None
+
+
+@pytest.mark.anyio
+async def test_profile_attributes_cached_native_calls_to_reused_turns(usage_history):
+    config, _, log, append, now = usage_history
+    store = StateStore(config.db_path)
+    # Reusing a thread must not repeat the old turn's cumulative snapshot or responses.
+    append("event_msg", type="token_count", info={"total_token_usage": {"input_tokens": 200}})
+    for _ in range(2):
+        append(
+            "token_usage_record",
+            thread_id=SESSION,
+            turn_id="turn",
+            response_id="first",
+            usage={"input_tokens": 125, "cached_input_tokens": 100, "output_tokens": 7},
+        )
+    task = store.task_request("task")
+    store.record_task(task.model_copy(update={"task_id": "follow-up"}))
+    store.bind_task_execution("follow-up", SESSION, "second")
+    append("turn_context", turn_id="second", model="gpt-6.2-sol")
+    append("event_msg", type="token_count", info={"total_token_usage": {"input_tokens": 212, "output_tokens": 3}})
+    append("token_usage_record", thread_id=SESSION, turn_id="other", response_id="other", usage={"input_tokens": 999})
+    async with AsyncClient(transport=ASGITransport(app=create_app(config)), base_url="http://test") as client:
+        path = f"/api/sessions/{SESSION}/profile"
+        await client.get("/api/model-usage")
+        response = await client.get(path)
+        assert "private response" not in response.text and "private instructions" not in response.text
+        first, second = response.json()["streams"]
+        (call,) = first["calls"]
+        assert (call["at"], call["turn"], call["input_tokens"], call["cached_input_tokens"], call["output_tokens"]) == (
+            now.timestamp(),
+            1,
+            125,
+            100,
+            7,
+        )
+        assert call["cost_usd"] == pytest.approx(0.00013)
+        (legacy,) = second["calls"]
+        assert (legacy["turn"], legacy["input_tokens"], legacy["output_tokens"]) == (1, 12, 3)
+        store.bind_task_execution("follow-up", SESSION, "third")
+        append(
+            "token_usage_record", thread_id=SESSION, turn_id="third", response_id="another", usage={"input_tokens": 66}
+        )
+        updated = (await client.get(path)).json()["streams"]
+        assert sorted((c["turn"], c["input_tokens"]) for c in updated[1]["calls"]) == [(1, 12), (2, 66)]
+        assert updated[0]["calls"] == first["calls"]
+        log.unlink()
+        missing = (await client.get(path)).json()["streams"]
+        assert all(s["calls"] == [] for s in missing)
+        assert len(missing[1]["turns"]) == 2
+
+
+@pytest.mark.anyio
+async def test_profile_timestamp_usage_respects_waits_and_turn_boundaries(tmp_path):
+    home = tmp_path / "claude"
+    config = NyanpasuConfig(
+        state_dir=tmp_path / "state",
+        backends={
+            "claude": {"driver": "claude-code", "process": {"env": {"CLAUDE_CONFIG_DIR": str(home)}}},
+            "codex": {"driver": "codex"},
+        },
+    )
+    store = StateStore(config.db_path)
+    store.record_task(
+        AgentTask(
+            task_id="review",
+            context_key="demo",
+            action=TaskAction.RUN,
+            prompt="fixture",
+            execution=config.resolve_execution(override=ExecutionOverride(backend="claude")),
+        )
+    )
+    store.mark_task_running("review", None)
+    store.bind_task_execution("review", SESSION, "first", "claude")
+    store.bind_task_execution("review", SESSION, "second", "claude")
+    with store._connect() as conn:
+        conn.execute("UPDATE task_turns SET started_at=CASE turn_id WHEN 'first' THEN 100 ELSE 150 END")
+        conn.execute("UPDATE task_runs SET created_at=90,updated_at=180,status='completed'")
+        conn.execute("DELETE FROM task_transitions")
+        conn.executemany(
+            "INSERT INTO task_transitions(task_id,at,phase) VALUES('review',?,?)",
+            [(90, "running"), (120, "waiting"), (145, "running"), (180, "completed")],
+        )
+    write_session(
+        home,
+        [
+            {
+                "type": "assistant",
+                "sessionId": SESSION,
+                "timestamp": datetime.fromtimestamp(t, UTC).isoformat(),
+                "message": {"id": str(t), "usage": {"input_tokens": t}},
+            }
+            for t in [80, 105, 130, 147, 150, 172, 200]
+        ],
+    )
+    async with AsyncClient(transport=ASGITransport(app=create_app(config)), base_url="http://test") as client:
+        (stream,) = (await client.get(f"/api/sessions/claude:{SESSION}/profile")).json()["streams"]
+    assert [(c["turn"], c["input_tokens"]) for c in stream["calls"]] == [(1, 105), (2, 150), (2, 172)]
+
+
+@pytest.mark.anyio
+async def test_profile_agy_uses_native_turn_ids_across_same_second_and_cached_appends(tmp_path):
+    from nyanpasu.agy import TURN_PREFIX
+    from nyanpasu.transcript.agy import transcript_path
+    from nyanpasu.transcript.usage_cache import usage_cache
+
+    config = NyanpasuConfig(
+        state_dir=tmp_path / "state",
+        backends={"codex": {"driver": "codex"}, "agy": {"driver": "agy", "process": {"env": {"HOME": str(tmp_path)}}}},
+    )
+    store = StateStore(config.db_path)
+    log = tmp_path / ".gemini" / "antigravity-cli" / transcript_path(SESSION)
+    log.parent.mkdir(parents=True)
+    store.record_task(
+        AgentTask(
+            task_id="review",
+            context_key="test",
+            action=TaskAction.RUN,
+            prompt="demo",
+            execution=config.resolve_execution(override=ExecutionOverride(backend="agy")),
+        )
+    )
+
+    # The native CLI timestamps both responses at the start of the same second.
+    def append(kind, index, **fields):
+        with log.open("a") as f:
+            f.write(json.dumps(dict(type=kind, created_at="2026-12-15T15:01:32Z", step_index=index, **fields)) + "\n")
+
+    store.bind_task_execution("review", SESSION, "0", "agy")
+    store.bind_task_execution("review", SESSION, SESSION, "agy")
+    append("USER_INPUT", 0, content="legacy")
+    append("PLANNER_RESPONSE", 1, input_tokens=17)
+    append("USER_INPUT", 2, content=f"{TURN_PREFIX}{SESSION} -->\nprivate instructions")
+    async with AsyncClient(transport=ASGITransport(app=create_app(config)), base_url="http://test") as client:
+
+        async def totals():
+            response = await client.get(f"/api/sessions/agy:{SESSION}/profile")
+            return [(c["turn"], c["input_tokens"]) for c in response.json()["streams"][0]["calls"]]
+
+        assert await totals() == [(1, 17)]
+        append("CHECKPOINT", 3, input_tokens=2, cache_read_tokens=50)
+        assert await totals() == [(1, 17), (2, 52)]
+        with usage_cache(config.state_dir / "model-usage.sqlite3") as conn:
+            row = conn.execute("SELECT state FROM logs WHERE driver='agy'").fetchone()
+            assert "private instructions" not in row[0]
+            conn.execute("UPDATE logs SET state=? WHERE driver='agy'", ('{"calls":[]}',))
+        assert await totals() == [(1, 17), (2, 52)]

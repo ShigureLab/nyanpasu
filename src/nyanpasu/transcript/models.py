@@ -280,6 +280,25 @@ class SessionTaskTree(ContractModel):
     has_more: bool
 
 
+class ModelUsageCost(ContractModel):
+    calls: int = 0
+    cost_usd: float | None = None
+    priced_calls: int = 0
+
+
+class ModelUsageTotals(ModelUsageCost):
+    cached_calls: int = 0
+    input_tokens: int = 0
+    cached_input_tokens: int = 0
+    cache_write_tokens: int = 0
+    output_tokens: int = 0
+
+
+class ProfileCall(ModelUsageTotals):
+    at: float
+    turn: int
+
+
 class TaskPhase(ContractModel):
     start: float
     end: float
@@ -309,6 +328,7 @@ class ProfileStream(TaskLink):
     end: float
     phases: list[TaskPhase]
     turns: list[float]
+    calls: list[ProfileCall] = Field(default_factory=list)
     inputs: list[ProfileInput]
     error: str | None
 
@@ -417,23 +437,9 @@ class MemoryInjectionPage(ContractModel):
     has_more: bool
 
 
-class ModelUsageCost(ContractModel):
-    calls: int = 0
-    cost_usd: float | None = None
-    priced_calls: int = 0
-
-
 class ModelUsageCostBucket(ModelUsageCost):
     start_at: float
     end_at: float
-
-
-class ModelUsageTotals(ModelUsageCost):
-    cached_calls: int = 0
-    input_tokens: int = 0
-    cached_input_tokens: int = 0
-    cache_write_tokens: int = 0
-    output_tokens: int = 0
 
 
 class ModelUsageByAgent(ModelUsageTotals):

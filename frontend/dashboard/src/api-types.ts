@@ -322,6 +322,7 @@ export interface ProfileStream {
   end: number;
   phases: TaskPhase[];
   turns: number[];
+  calls: ProfileCall[];
   inputs: ProfileInput[];
   error: string | null;
   [k: string]: unknown;
@@ -332,6 +333,19 @@ export interface TaskPhase {
   state: 'queued' | 'setup' | 'running' | 'waiting' | 'retry' | 'untracked';
   waiting_for: string[];
   wait_mode: string | null;
+  [k: string]: unknown;
+}
+export interface ProfileCall {
+  calls: number;
+  cost_usd: number | null;
+  priced_calls: number;
+  cached_calls: number;
+  input_tokens: number;
+  cached_input_tokens: number;
+  cache_write_tokens: number;
+  output_tokens: number;
+  at: number;
+  turn: number;
   [k: string]: unknown;
 }
 export interface ProfileInput {

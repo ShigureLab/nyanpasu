@@ -11,13 +11,28 @@ export function inputEvents(streams: ProfileStream[]): InputEvent[] {
 
 // Cluster only at the current pixel scale. Each event retains its own admission time.
 export function eventClusters(events: InputEvent[], secondsPerPixel: number) {
-  const clusters: InputEvent[][] = [];
-  for (const event of events) {
+  return cluster(events, (e) => e.input.at, 24 * secondsPerPixel);
+}
+
+export function cluster<T>(items: T[], at: (item: T) => number, span: number) {
+  const clusters: T[][] = [];
+  for (const event of items) {
     const last = clusters.at(-1);
-    if (last && event.input.at - last[0].input.at < 24 * secondsPerPixel) last.push(event);
+    if (last && at(event) - at(last[0]) < span) last.push(event);
     else clusters.push([event]);
   }
   return clusters;
+}
+
+export function childrenByParent(streams: ProfileStream[]) {
+  const children = new Map<string, ProfileStream[]>();
+  for (const stream of streams) {
+    if (!stream.parent_id) continue;
+    if (!children.has(stream.parent_id)) children.set(stream.parent_id, []);
+    children.get(stream.parent_id)!.push(stream);
+  }
+  for (const group of children.values()) group.sort((a, b) => a.start - b.start);
+  return children;
 }
 
 // A root finishing does not imply an idle session if any descendant is still open.
@@ -33,16 +48,8 @@ export function idleGaps(streams: ProfileStream[]) {
 
 export function groupStreams(streams: ProfileStream[]) {
   const ids = new Set(streams.map((s) => s.task_id));
-  const children = new Map<string, ProfileStream[]>();
-  const roots: ProfileStream[] = [];
-  for (const stream of streams) {
-    const parent = stream.parent_id;
-    if (!parent || !ids.has(parent)) roots.push(stream);
-    else {
-      if (!children.has(parent)) children.set(parent, []);
-      children.get(parent)!.push(stream);
-    }
-  }
+  const children = childrenByParent(streams);
+  const roots = streams.filter((s) => !s.parent_id || !ids.has(s.parent_id));
   function rows(stream: ProfileStream, depth: number): { stream: ProfileStream; depth: number }[] {
     return [
       { stream, depth },

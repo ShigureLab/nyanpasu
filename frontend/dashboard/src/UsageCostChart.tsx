@@ -16,7 +16,7 @@ const dateTime = new Intl.DateTimeFormat(undefined, {
   minute: '2-digit',
 });
 
-function formatUsd(amount: number) {
+export function formatUsd(amount: number) {
   if (amount > 0 && amount < 0.0001) return '<$0.0001';
   return (amount > 0 && amount < 0.01 ? fractionalDollars : dollars).format(amount);
 }

@@ -60,7 +60,7 @@
 }
 .profile-stats {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(128px, 100%), 1fr));
   padding: 16px 18px;
   gap: 12px;
 }
@@ -123,14 +123,14 @@
   border-radius: 1px;
 }
 .profile-chart {
-  max-height: 52vh;
+  max-height: max(176px, 56vh);
   overflow: auto;
   border-top: 1px solid var(--line);
 }
 .profile-grid,
 .profile-row {
   display: grid;
-  grid-template-columns: clamp(200px, 22%, 285px) 1fr 88px 62px;
+  grid-template-columns: clamp(178px, 20%, 268px) 1fr 88px 66px 58px;
   width: 100%;
   min-width: 720px;
   gap: 14px;
@@ -339,7 +339,7 @@
   padding: 2px 6px;
   border-radius: 5px;
 }
-.profile-segment[data-status='failed'] [data-phase] {
+.profile-segment[data-status='failed'] [data-phase]:not([data-wait]) {
   background: color-mix(in srgb, var(--red) 30%, var(--surface));
   box-shadow: inset 0 -2px var(--red);
 }
@@ -348,7 +348,7 @@
   color: var(--red);
   font-weight: 650;
 }
-.profile-segment[data-status='cancelled'] [data-phase] {
+.profile-segment[data-status='cancelled'] [data-phase]:not([data-wait]) {
   background: repeating-linear-gradient(120deg, var(--line) 0 3px, var(--subtle-surface) 3px 6px);
   box-shadow: inset 0 -1px var(--muted);
 }
@@ -640,7 +640,7 @@
 }
 .profile-row,
 .profile-flags button {
-  scroll-margin-top: 76px;
+  scroll-margin-top: 120px;
   scroll-margin-bottom: 50px;
 }
 .profile-track .turn-mark::after {
@@ -675,7 +675,7 @@
 .profile-gap span {
   display: none;
   position: sticky;
-  top: 84px;
+  top: 124px;
   font-size: 11px;
   padding: 2px 6px;
   border-radius: 4px;
@@ -706,4 +706,239 @@
     inset 1px 0 var(--accent),
     inset -1px 0 var(--accent);
   z-index: 4;
+}
+
+.profile-ruler > :nth-last-child(2),
+.profile-row > :nth-last-child(2) {
+  text-align: right;
+}
+.profile-row[data-related='true'] .stream-label {
+  color: var(--lane);
+  font-weight: 600;
+}
+.profile-row[data-related='true']:not([aria-pressed='true']) {
+  background: color-mix(in srgb, var(--lane) 5%, var(--surface));
+}
+.profile .launch-key,
+.profile .launch-link {
+  color: var(--aqua);
+  font-weight: 650;
+}
+.profile .launch-link {
+  border: 0;
+  background: transparent;
+  padding: 0 5px;
+  font-size: inherit;
+}
+.profile .launch-link:hover {
+  text-decoration: underline;
+}
+.profile .launch-mark {
+  position: absolute;
+  top: 27px;
+  z-index: 3;
+  cursor: pointer;
+  color: var(--aqua);
+  width: 1px;
+}
+.launch-mark b {
+  position: absolute;
+  left: -6px;
+  padding: 0 5px;
+  background: color-mix(in srgb, var(--aqua) 14%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--aqua) 45%, var(--surface));
+  border-radius: 4px;
+  font-weight: 650;
+  font-size: 10px;
+  line-height: 15px;
+  white-space: nowrap;
+}
+.launch-mark:hover b {
+  color: var(--surface);
+  background: var(--aqua);
+}
+.launch-mark[data-end='true'] b {
+  left: auto;
+  right: -6px;
+}
+.lane-elapsed {
+  white-space: nowrap;
+  font-size: 11px;
+}
+.profile-track [data-phase='waiting'] {
+  container-type: inline-size;
+  height: 18px;
+  bottom: 9px;
+  background:
+    repeating-linear-gradient(120deg, #efb649aa 0 3px, #f7ce7caa 3px 6px),
+    light-dark(#ffefbc, #edb952);
+  box-shadow: inset 0 0 0 1px #a2600d66;
+  cursor: pointer;
+}
+.wait-label {
+  display: block;
+  text-align: center;
+  color: #53340c;
+  font-style: normal;
+  font-weight: 650;
+  font-size: 10px;
+  line-height: 18px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+@container (max-width: 107px) {
+  .wait-label {
+    font-size: 0;
+  }
+  .wait-label::after {
+    content: 'Wait';
+    font-size: 10px;
+    vertical-align: top;
+  }
+}
+@container (max-width: 29px) {
+  .wait-label::after {
+    content: 'Ⅱ';
+    font-size: 9px;
+  }
+}
+.profile-track [data-wait][data-focused='true'] {
+  outline: 2px solid var(--amber);
+  outline-offset: 1px;
+}
+.profile-track [data-wait][data-brief='true']::before {
+  content: 'Ⅱ';
+  position: absolute;
+  left: -6px;
+  top: -8px;
+  width: 13px;
+  line-height: 13px;
+  font-weight: 750;
+  font-style: normal;
+  text-align: center;
+  font-size: 10px;
+  background: #ffd278;
+  color: #4c3107;
+  box-shadow: 0 0 0 1px var(--surface);
+  border-radius: 3px;
+  z-index: 3;
+}
+.profile-flows {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  overflow: visible;
+  pointer-events: none;
+  color: var(--aqua);
+}
+.profile-flows path:first-child {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5px;
+  stroke-dasharray: 4 2;
+}
+.profile-flows path:last-child {
+  fill: currentColor;
+}
+.profile-flows .wait-flow {
+  color: var(--amber);
+}
+.token-summary {
+  padding: 10px 18px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.token-summary strong,
+.token-summary b,
+.usage-price {
+  color: var(--text);
+}
+.token-summary strong {
+  font-size: 13px;
+}
+.token-summary .usage-price {
+  margin-left: auto;
+  font-weight: 600;
+}
+.token-summary .usage-partial {
+  color: var(--amber);
+}
+.token-stack {
+  display: flex;
+  height: 7px;
+  flex: 1 1 44px;
+  max-width: 145px;
+  overflow: hidden;
+  border-radius: 2px;
+}
+.cache-read {
+  background: light-dark(#46baa4, #47c5af);
+}
+.new-input {
+  background: light-dark(#2871ca, #81b9ff);
+}
+.generation {
+  background: var(--violet);
+}
+.token-track {
+  font-size: 11px;
+  align-items: center;
+  padding-block: 5px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.token-track > span:nth-last-child(2) {
+  grid-column: 3 / span 2;
+  text-align: right;
+}
+.token-track b {
+  text-align: right;
+  color: var(--text);
+}
+.token-plot {
+  display: flex;
+  height: 32px;
+  cursor: crosshair;
+  touch-action: pan-y;
+  background: linear-gradient(to right, var(--line) 1px, transparent 1px) 0 0 / 25% 100%;
+  box-shadow: inset -1px -1px var(--line);
+}
+.token-plot > div {
+  flex: 1;
+  display: flex;
+  align-items: end;
+}
+.token-plot > div:hover {
+  background: color-mix(in srgb, var(--accent) 25%, transparent);
+}
+.token-plot > div > span {
+  display: flex;
+  flex-direction: column-reverse;
+  width: calc(100% - 1px);
+  min-width: 1px;
+}
+.token-plot > div:hover > span {
+  outline: 1px solid var(--text);
+}
+.token-count {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  cursor: help;
+}
+.token-count sup {
+  color: var(--amber);
+}
+.token-count small {
+  display: block;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.2;
+  font-weight: 400;
+  white-space: nowrap;
 }

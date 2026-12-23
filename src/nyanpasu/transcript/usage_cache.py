@@ -94,6 +94,9 @@ def read_log(conn: sqlite3.Connection, key: LogKey, path: Path, signature: Signa
         if previous == signature or (grew and not compressed):
             try:
                 state = log_type.model_validate_json(data)
+                # Rebuild pre-correlation AGY entries, including logs paused after USER_INPUT.
+                if isinstance(state, AgyLog) and "turn_id" not in state.model_fields_set:
+                    state = None
             except ValidationError:
                 # Re-index just this log if its parser state is no longer usable.
                 pass
@@ -125,6 +128,6 @@ def read_log(conn: sqlite3.Connection, key: LogKey, path: Path, signature: Signa
             digest = anchor(stream, position)
     conn.execute(
         "INSERT OR REPLACE INTO logs VALUES (?,?,?,?,?,?,?,?,?,?)",
-        (*key, *signature, position, digest, state.model_dump_json(exclude_defaults=True)),
+        (*key, *signature, position, digest, state.model_dump_json(exclude_defaults=not isinstance(state, AgyLog))),
     )
     return calls

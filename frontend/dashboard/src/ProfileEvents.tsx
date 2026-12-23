@@ -1,6 +1,7 @@
 import type { ProfileInput, ProfileStream, TaskPhase } from './api-types';
 import { elapsed, streamName, type InputEvent } from './profile-model';
 import { Time } from './Time';
+import { tokens, totalUsage } from './profile-usage';
 
 export const phaseLabels = {
   queued: 'Queued',
@@ -125,10 +126,12 @@ export function Activity({
   stream,
   streams,
   start,
+  onSelect,
 }: {
   stream: ProfileStream;
   streams: ProfileStream[];
   start: number;
+  onSelect: (id: string) => void;
 }) {
   const items: {
     at: number;
@@ -136,6 +139,7 @@ export function Activity({
     note?: string;
     phase?: TaskPhase;
     input?: ProfileInput;
+    child?: ProfileStream;
   }[] = [];
   for (const p of stream.phases) {
     items.push({
@@ -145,7 +149,28 @@ export function Activity({
       note: elapsed(p.end - p.start),
     });
   }
-  stream.turns.forEach((at, i) => items.push({ at, name: `Turn ${i + 1} started` }));
+  for (const child of streams.filter((s) => s.parent_id === stream.task_id)) {
+    items.push({
+      at: child.start,
+      name: 'Launch subtask',
+      child,
+      note: child.turns.length
+        ? 'First turn +' + elapsed(child.turns[0] - child.start)
+        : child.status,
+    });
+  }
+  stream.turns.forEach((at, i) => {
+    const usage = totalUsage(stream.calls.filter((c) => c.turn === i + 1));
+    const previous = stream.turns[i - 1] ?? -Infinity;
+    const resumed = stream.phases.some(
+      (p) => p.state === 'waiting' && p.end > previous && p.end <= at,
+    );
+    items.push({
+      at,
+      name: `Turn ${i + 1} started` + (resumed ? ' · Resumed after wait' : ''),
+      note: usage.calls ? tokens(usage.total) + ' tokens' : undefined,
+    });
+  });
   stream.inputs.forEach((input) =>
     items.push({ at: input.at, name: streamName(input.label), note: route[input.route], input }),
   );
@@ -154,12 +179,14 @@ export function Activity({
   items.sort((a, b) => a.at - b.at);
   return (
     <div className="profile-activity">
-      {items.map(({ at, name, phase, input, note }, i) => (
+      {items.map(({ at, name, phase, input, child, note }, i) => (
         <div key={i} className="profile-event" data-status={name} data-route={input?.route}>
           <code title={new Date(at * 1000).toLocaleString()}>{time(at)}</code>
           <code>+{elapsed(at - start)}</code>
           <span>
-            {phase ? (
+            {child ? (
+              <span className="launch-key">↓ </span>
+            ) : phase ? (
               <i data-phase={phase.state} />
             ) : input ? (
               <i className="input-mark" />
@@ -167,12 +194,17 @@ export function Activity({
               <i className="event-point" />
             )}
             {name}
+            {child && (
+              <button className="launch-link" onClick={() => onSelect(child.task_id)}>
+                {streamName(child.title)} ↗
+              </button>
+            )}
             {!!phase?.waiting_for.length && (
               <small>
                 {' '}
                 ({phase.wait_mode}) ·{' '}
                 {phase.waiting_for
-                  .map((id) => streams.find((x) => x.task_id === id)?.title ?? id)
+                  .map((id) => streamName(streams.find((x) => x.task_id === id)?.title ?? id))
                   .join(', ')}
               </small>
             )}

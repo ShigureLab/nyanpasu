@@ -1463,3 +1463,113 @@ test('profile links individual events, explains idle intervals and zooms a share
   await expect(ruler).toHaveText('0s');
   await expect(row.locator('.profile-segment')).toHaveCount(1);
 });
+
+test('profile traces launches and actual wait sets and bins usage on the zoomed time axis', async ({
+  page,
+  request,
+}) => {
+  const path = '/api/sessions/fixture-thread/profile';
+  const {
+    streams: [template],
+  } = await (await request.get(path)).json();
+  const t = template.start;
+  function phase(state: string, start: number, end: number, waiting_for: string[] = []) {
+    return {
+      state,
+      start: t + start,
+      end: t + end,
+      waiting_for,
+      wait_mode: waiting_for.length ? 'any' : null,
+    };
+  }
+  function call(at: number, input_tokens: number, turn = 1) {
+    return {
+      at: t + at,
+      input_tokens,
+      output_tokens: 10,
+      cached_input_tokens: 50,
+      cache_write_tokens: 0,
+      calls: 1,
+      cached_calls: 1,
+      priced_calls: 1,
+      cost_usd: 0.05,
+      turn,
+    };
+  }
+  const root = {
+    ...template,
+    task_id: 'root',
+    title: 'Review',
+    inputs: [],
+    start: t,
+    end: t + 100,
+    status: 'completed',
+    turns: [t + 1, t + 62, t + 93],
+    phases: [
+      phase('running', 1, 25),
+      phase('waiting', 25, 60, ['a', 'b']),
+      phase('running', 62, 92),
+      phase('waiting', 92, 92.005, ['b']),
+      phase('running', 93, 100),
+    ],
+    calls: [call(4, 300), call(63, 200, 2), call(95, 100, 3)],
+  };
+  function child(id: string, title: string, start: number, end: number) {
+    return {
+      ...root,
+      task_id: id,
+      title,
+      start: t + start,
+      end: t + end,
+      parent_id: 'root',
+      session_id: id,
+      phases: [phase('running', start, end)],
+      turns: [t + start],
+      calls: [call(start + 1, 100)],
+    };
+  }
+  const streams = [
+    root,
+    child('a', 'Audit', 12, 60),
+    child('b', 'Build', 12.1, 90),
+    child('c', 'Other', 65, 80),
+  ];
+  await page.route('**' + path, (r) => r.fulfill({ json: { streams } }));
+  await page.goto('/dashboard?session=fixture-thread&tab=profile');
+  const chart = page.locator('.profile-chart');
+  const row = chart.locator('button.profile-row').first();
+  const launches = row.locator('.launch-mark b');
+  await expect(launches.first()).toContainText('Launch ×2');
+  await expect(page.locator('.token-summary').first()).toContainText('960 tokens');
+  await expect(row.locator('.token-count')).toContainText('630');
+  await expect(chart.locator('.token-track b')).toHaveText('960');
+  await chart.locator('.token-plot > div:has(.generation)').first().hover();
+  await expect(page.getByRole('tooltip')).toContainText('310 tokens');
+  await expect(page.getByRole('tooltip')).toContainText('Cache reads');
+  await launches.first().hover();
+  await expect(page.getByRole('tooltip')).toContainText('Launch 2 subtasks');
+  await expect(chart.locator('.launch-flow')).toHaveCount(2);
+  const wait = row.locator('[data-wait]').first();
+  await wait.hover();
+  await expect(page.getByRole('tooltip')).toContainText('Wait any · 2 subtasks');
+  await expect(page.getByRole('tooltip')).toContainText('Audit   ·   completed +35s', {
+    useInnerText: true,
+  });
+  await expect(chart.locator('.wait-flow')).toHaveCount(1);
+  await expect(chart.locator('[data-child="c"]')).toHaveCount(0);
+  await wait.click();
+  await chart.locator('.token-track').hover();
+  await expect(chart.locator('.launch-flow')).toHaveCount(2);
+  await expect(row.locator('[data-brief=true]')).toHaveCount(1);
+  await expect(page.locator('.profile-activity')).toContainText('Resumed after wait');
+  await chart.getByRole('button', { name: 'Zoom in' }).click();
+  await expect(chart.locator('.token-track b')).toHaveText('320');
+  await expect(chart.locator('.launch-flow')).toHaveCount(0);
+  await chart.getByRole('button', { name: 'Reset zoom' }).click();
+  await launches.first().click();
+  await expect(launches).toHaveCount(2);
+  await launches.first().click();
+  await expect(
+    page.getByRole('region', { name: 'Stream details' }).getByRole('heading'),
+  ).toContainText('Audit');
+});

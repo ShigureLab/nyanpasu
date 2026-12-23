@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import stat
+from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import asdict, dataclass, replace
 from heapq import nlargest
 from pathlib import Path
 from time import monotonic, time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import anyio.to_thread as to_thread
 from anyio import Lock
@@ -27,6 +29,7 @@ from nyanpasu.transcript.models import (
     ModelUsageSnapshot,
     ModelUsageTotals,
     ModelUsageWindow,
+    ProfileCall,
 )
 from nyanpasu.transcript.pricing import estimate_api_cost
 from nyanpasu.transcript.usage_cache import LogKey, Signature, read_log, read_snapshot, usage_cache, write_snapshot
@@ -37,11 +40,11 @@ from nyanpasu.transcript.usage_logs import (
 )
 
 if TYPE_CHECKING:
-    import sqlite3
-    from collections.abc import Iterator
+    from collections.abc import Collection, Iterator
     from os import stat_result
 
     from nyanpasu.config import NyanpasuConfig
+    from nyanpasu.transcript.models import ProfileStream, SessionProfile
     from nyanpasu.transcript.queries import TranscriptReader
     from nyanpasu.transcript.usage_logs import Call
 
@@ -192,9 +195,7 @@ def codex_rollouts(directory: Path | str) -> Iterator[os.DirEntry[str]]:
         return
 
 
-def native_paths(
-    root: Path, driver: str, sessions: dict[str, BoundSession]
-) -> Iterator[tuple[str, Path | os.DirEntry[str]]]:
+def native_paths(root: Path, driver: str, sessions: Collection[str]) -> Iterator[tuple[str, Path | os.DirEntry[str]]]:
     if driver == "agy":
         for thread_id in sessions:
             try:
@@ -211,7 +212,7 @@ def native_paths(
                 yield entry.name.removesuffix(".zst").removesuffix(".jsonl")[-36:], entry
 
 
-def native_logs(root: Path, driver: str, sessions: dict[str, BoundSession]) -> dict[str, tuple[str, stat_result]]:
+def native_logs(root: Path, driver: str, sessions: Collection[str]) -> dict[str, tuple[str, stat_result]]:
     logs: dict[str, tuple[str, stat_result]] = {}
     for thread_id, path in native_paths(root, driver, sessions):
         if thread_id not in sessions:
@@ -230,6 +231,44 @@ def native_logs(root: Path, driver: str, sessions: dict[str, BoundSession]) -> d
         ):
             logs[thread_id] = os.fspath(path), info
     return logs
+
+
+def _priced_calls(conn: sqlite3.Connection, key: LogKey, path: str, signature: Signature) -> Iterator[Call]:
+    for call in read_log(conn, key, Path(path), signature):
+        if (estimate := estimate_api_cost(call.provider, call.model, call.tokens)) is not None:
+            call.tokens.cost_usd = estimate
+            call.tokens.priced_calls = 1
+        yield call
+
+
+class _ProfileTurn(NamedTuple):
+    stream: ProfileStream
+    number: int
+    turn_id: str
+    start: float
+
+
+def _attribute_calls(turns: list[_ProfileTurn], calls: Iterator[Call]) -> None:
+    # Prefer a native ID. A late usage record can arrive after the next turn starts.
+    by_id = {t.turn_id: t for t in turns}
+    starts = [t.start for t in turns]
+    for call in calls:
+        if call.turn_id is not None:
+            turn = by_id.get(call.turn_id)
+            if turn is None:
+                continue
+        else:
+            # Use time windows only for records without a native turn ID.
+            index = bisect_right(starts, call.timestamp) - 1
+            if index < 0:
+                continue
+            turn = turns[index]
+            if call.timestamp > turn.stream.end or any(
+                p.start <= call.timestamp < p.end and p.state not in {"running", "untracked"}
+                for p in turn.stream.phases
+            ):
+                continue
+        turn.stream.calls.append(ProfileCall(at=call.timestamp, turn=turn.number, **call.tokens.model_dump()))
 
 
 class ModelUsageReader:
@@ -302,6 +341,55 @@ class ModelUsageReader:
             )
         return sessions
 
+    def _native_source(self, name: str) -> tuple[Path, str] | None:
+        configured = self.config.backends.get(name)
+        if configured is None:
+            return None
+        driver = configured.driver
+        try:
+            env = process_env(
+                configured.process, cwd=self.config.state_dir, backend=driver, only={"HOME", HOME_KEY[driver]}
+            )
+            if driver == "codex":
+                root = codex_home(env)
+            elif driver == "agy":
+                root = agy_home(env)
+            else:
+                root = claude_projects(env).parent
+            return root.resolve(), driver
+        except (OSError, RuntimeError, ValueError):
+            return None
+
+    def add_profile_usage(self, profile: SessionProfile, bindings: list[sqlite3.Row]) -> None:
+        """Read only logs bound to these turns, after releasing the scheduler snapshot."""
+        streams = {s.task_id: s for s in profile.streams}
+        sources = {name: self._native_source(name) for name in {row["backend"] for row in bindings}}
+        groups: dict[tuple[Path, str], dict[str, list[_ProfileTurn]]] = defaultdict(lambda: defaultdict(list))
+        numbers: dict[str, int] = defaultdict(int)
+        for row in bindings:
+            task = row["task_id"]
+            numbers[task] += 1
+            source = sources[row["backend"]]
+            if source:
+                groups[source][row["thread_id"]].append(
+                    _ProfileTurn(streams[task], numbers[task], row["turn_id"], row["started_at"])
+                )
+        if not groups:
+            return
+        try:
+            with usage_cache(self._cache_path) as conn:
+                for (root, driver), sessions in groups.items():
+                    for thread, (path, info) in native_logs(root, driver, sessions).items():
+                        signature = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+                        try:
+                            calls = _priced_calls(conn, (str(root), driver, thread), path, signature)
+                            _attribute_calls(sessions[thread], calls)
+                        except (OSError, EOFError, ValueError, zstd.ZstdError):
+                            continue
+        except (OSError, sqlite3.Error):
+            # The timeline remains usable when the disposable usage index is unavailable.
+            return
+
     def _read_log(
         self,
         conn: sqlite3.Connection,
@@ -316,10 +404,7 @@ class ModelUsageReader:
         if cached is not None and cached.signature == signature and now >= self._as_of:
             return cached if cached.session == session else replace(cached, session=session)
         total, latest, recent = UsageCounter(), 0.0, []
-        for call in read_log(conn, key, Path(path), signature):
-            if (estimate := estimate_api_cost(call.provider, call.model, call.tokens)) is not None:
-                call.tokens.cost_usd = estimate
-                call.tokens.priced_calls = 1
+        for call in _priced_calls(conn, key, path, signature):
             total.add(call.tokens)
             latest = max(latest, call.timestamp)
             if call.timestamp >= now - 30 * DAY:
@@ -337,28 +422,12 @@ class ModelUsageReader:
         unavailable = 0
         sources: dict[tuple[Path, str], dict[str, BoundSession]] = defaultdict(dict)
         for name, sessions in self._sessions().items():
-            configured = self.config.backends.get(name)
-            if configured is None:
+            source = self._native_source(name)
+            if source is None:
                 unavailable += len(sessions)
                 continue
-            driver = configured.driver
-            try:
-                # Only resolve configuration used to locate the native session files.
-                env = process_env(
-                    configured.process, cwd=self.config.state_dir, backend=driver, only={"HOME", HOME_KEY[driver]}
-                )
-                if driver == "codex":
-                    root = codex_home(env)
-                elif driver == "agy":
-                    root = agy_home(env)
-                else:
-                    root = claude_projects(env).parent
-                root = root.resolve()
-            except (OSError, RuntimeError, ValueError):
-                unavailable += len(sessions)
-                continue
+            group = sources[source]
             for session in sessions:
-                group = sources[root, driver]
                 existing = group.get(session.thread_id)
                 if existing is None or (session.linked and not existing.linked):
                     group[session.thread_id] = session
