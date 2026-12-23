@@ -108,10 +108,10 @@
     },
     "simplification": {
       "type": "object",
+      "description": "Test suggestions only. Publish production code suggestions inline and link their discussions in findings.",
       "additionalProperties": false,
-      "minProperties": 1,
+      "required": ["tests"],
       "properties": {
-        "production": { "$ref": "#/$defs/necessityAudit" },
         "tests": { "$ref": "#/$defs/necessityAudit" }
       }
     },

@@ -227,31 +227,35 @@ def test_similar_pr_lookup_distinguishes_no_matches_from_incomplete(
         validator.validate(report)
 
 
-@pytest.mark.parametrize("scope", ["production", "tests"])
-def test_simplification_can_cover_only_the_investigated_scope(report: dict, scope: str) -> None:
+def test_production_suggestion_links_to_one_inline_discussion(report: dict) -> None:
     validator = Draft202012Validator(json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
-    other_scope = "tests" if scope == "production" else "production"
-    omitted = report["simplification"].pop(other_scope)
-
     validator.validate(report)
-    output, _ = render(report)
-    assert (report["simplification"][scope]["summary"] in output) is (scope == "production")
-    assert omitted["summary"] not in output
+    output, links = render(report)
+    finding = report["findings"]["F1"]
+    assert "#discussion_r" in finding["url"]
+    assert links.count((finding["url"], finding["title"])) == 1
+    assert output.count("精简建议（非阻塞）") == 1
+    assert "改进建议" not in output and "生产代码" not in output
+
+    report["simplification"]["production"] = report["simplification"]["tests"]
+    with pytest.raises(ValidationError, match="production"):
+        validator.validate(report)
 
 
-def test_simplification_shows_only_actionable_entries(report: dict) -> None:
+def test_only_test_suggestions_have_a_separate_section(report: dict) -> None:
+    record = report["simplification"]["tests"]
+    record["status"] = "recommended"
+    record["entries"][0]["decision"] = "merge"
+    Draft202012Validator(json.loads((TEMPLATES_DIR / "review.schema.json").read_text())).validate(report)
     output, _ = render(report)
     assert output.count("### 改进建议（非阻塞）") == 1
-    assert "💡 生产代码 · 1 条建议" in output
-    assert report["simplification"]["production"]["entries"][0]["evidence"] in output
-    assert report["simplification"]["tests"]["summary"] not in output
-    assert "精简审查与验证依据" not in output
+    assert "💡 测试 · 1 条建议" in output
+    assert record["entries"][0]["evidence"] in output
+    assert "生产代码" not in output
 
 
 def test_no_actionable_improvement_hides_section_but_preserves_discussion_history(report: dict) -> None:
-    record = report["simplification"]["production"]
-    record.update(status="completed", summary="实现已经精简，保留当前结构。")
-    record["entries"][0].update(decision="retain", alternative="保留当前实现")
+    record = report["simplification"]["tests"]
     report["findings"]["F1"]["status"] = "resolved"
     validator = Draft202012Validator(json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
     validator.validate(report)
@@ -267,7 +271,7 @@ def test_no_actionable_improvement_hides_section_but_preserves_discussion_histor
 @pytest.mark.parametrize("status", ["pending", "running", "incomplete"])
 def test_unfinished_simplification_is_not_advertised_as_a_suggestion(report: dict, status: str) -> None:
     report.update(status="approved", findings={})
-    report["simplification"] = {"production": {"status": status, "summary": "调用方的兼容性仍待核实。", "entries": []}}
+    report["simplification"] = {"tests": {"status": status, "summary": "调用方的兼容性仍待核实。", "entries": []}}
     validator = Draft202012Validator(json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
     validator.validate(report)
 
@@ -282,7 +286,9 @@ def test_unfinished_simplification_is_not_advertised_as_a_suggestion(report: dic
 @pytest.mark.parametrize("invalid", ["empty", "retain", "unconfirmed"])
 def test_simplification_marker_requires_explicit_actionable_outcome(report: dict, invalid: str) -> None:
     validator = Draft202012Validator(json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
-    record = report["simplification"]["production"]
+    record = report["simplification"]["tests"]
+    record["status"] = "recommended"
+    record["entries"][0]["decision"] = "merge"
     if invalid == "empty":
         record["entries"] = []
     elif invalid == "retain":
@@ -301,16 +307,14 @@ def test_simplification_marker_requires_explicit_actionable_outcome(report: dict
         ("review_focus", "architecture", 0),
         *(("stages", stage, "summary") for stage in ("general", "deep")),
         *(("ci", "failures", "check:12345", field) for field in ("summary", "evidence", "next_step")),
-        *(("simplification", audit, "summary") for audit in ("production", "tests")),
+        ("simplification", "tests", "summary"),
         *(
-            ("simplification", audit, "entries", 0, field)
-            for audit in ("production", "tests")
+            ("simplification", "tests", "entries", 0, field)
             for field in ("scope", "contract", "alternative", "evidence")
         ),
     ],
 )
 def test_free_prose_links_preserve_review_anchor(report: dict, path: tuple) -> None:
-    # Exercise visible suggestions in both scopes; retain-only outcomes are deliberately hidden.
     report["simplification"]["tests"]["status"] = "recommended"
     report["simplification"]["tests"]["entries"][0]["decision"] = "merge"
     parent = report

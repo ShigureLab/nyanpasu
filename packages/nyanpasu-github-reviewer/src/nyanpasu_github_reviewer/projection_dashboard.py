@@ -80,6 +80,11 @@ def board_fields(request: ProjectionBoardInput, source: dict, previous: dict, re
     elif "source" in fields:
         raise ValueError("source is derived from the pinned inventory")
     fields["source"] = source
+    # A review update installs the new profile even when it only changes one finding.
+    legacy = previous.get("simplification", {})
+    if "simplification" not in fields and "production" in legacy:
+        fields["simplification"] = {"tests": legacy["tests"]} if "tests" in legacy else None
+
     findings = fields.get("findings", {})
     if not isinstance(findings, dict) or not all(isinstance(row, dict) for row in findings.values()):
         raise ValueError("Supply finding fields by ID and retain historical discussions")

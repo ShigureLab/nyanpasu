@@ -179,7 +179,7 @@ One review tree consumes one `runtime.concurrency` slot, including while the roo
 
 [Codenip](../../DEPENDENCIES/codenip.md) is enabled by the installed `codenip_skill` path and explicit model routes. For a new or changed diff, Sol selects up to eight relevant rules from the installed catalog and calls `codenip-dispatch` to freeze and queue them. It can select none. One Luna child per selected rule decides applicability. Before publishing, the reviewer checks the proposed change against a real use and keeps the rule marker, such as `[TST002]`.
 
-The dashboard shows confirmed simplification proposals and their counts under **改进建议（非阻塞）**. Pending or incomplete work gets a brief status. Retain-only results stay in the data.
+The reviewer posts production code suggestions inline on the affected diff, including optional improvements and requests for confirmation. A fix belongs in the discussion of the issue it addresses. Standalone simplifications are nonblocking P2 or P3 findings. The dashboard links to each discussion from **审查发现**. Only test suggestions have a separate **改进建议（非阻塞）** section.
 
 ### CI follow-ups
 
@@ -272,7 +272,7 @@ For code review, use `review-dashboard` for both preview and publication, includ
 }
 ```
 
-This preserves F5’s discussion and removes the outdated recommendation. Omitted fields remain unchanged except for the pinned source and automatically refreshed projections. Supply new findings in full, existing findings by changed field, and `review_focus` by changed section. Other fields replace their whole value. Use `null` to remove optional fields. For `similar_prs`, `null` means the search was unavailable.
+This preserves F5’s discussion and clears the optional test suggestions. Supply new findings in full, existing findings by changed field, and `review_focus` by changed section. Other fields replace their whole value. Use `null` to remove optional fields. For `similar_prs`, `null` means the search was unavailable.
 
 The service reads the verified slate and sends RFC 6902 operations to gh-slate with `--patch` and `--if-revision`. Inspect the preview diff and size budgets, submit without `preview` and verify with `state verify --json`. A conflict requires a fresh read. Dedicated CI follow-ups update only CI and preserve the reviewed source and embedded definition. Restart the service after upgrading the reviewer package.
 
@@ -284,7 +284,7 @@ The dashboard has Chinese headings and shows the analyzed head SHA, review statu
 
 The optional **CI 异常** table appears only while current failures exist. It shows their check version, job links, cause or uncertainty, evidence, and next steps. CI has its own source SHA and execution identities; adding, updating, or removing the section leaves existing review conclusions and coverage intact. No failures means no CI section, including after recovery or replacement by a new commit. If CI fails before a review dashboard exists, a `not_reviewed` dashboard records only the observed head/base and pending stages; it cannot claim coverage, findings, or approval. A later code review supplies the full pinned inventory. Recovery removes the CI section without deleting the review dashboard.
 
-General/deep progress and optional simplification proposals use tables. **改进建议** shows confirmed simplifications. Simplification includes only investigated production/test scopes: `recommended` contains supported remove/merge/replace proposals, while `completed` contains retain-only decisions and is hidden. Rule sources remain a dedicated finding column with a verified title/URL or “—”. Deep completion accepts dashboards without simplification records. Nonblocking simplification findings retain `kind: simplification` and canonical discussion links. These checks enforce structure, not evidence quality. On the next warranted definition update, revalidate older completed records into recommended or retain-only outcomes; preserve rejected/historical evidence in the existing plan and published finding identity. Do not reopen past reviews merely to migrate the display.
+Standalone simplifications use `kind: simplification` and the canonical discussion link. The optional `simplification.tests` table shows verified proposals under `recommended`, summarizes unfinished checks, and hides retain-only decisions under `completed`. Before the next warranted code review update, check older production suggestions against existing discussions. That update removes `simplification.production` while preserving finding IDs, links and test records. CI-only updates keep the embedded definition. Do not reopen reviews just to migrate the display.
 
 **TODO:** After all persisted dashboard findings using legacy P0 have been migrated to P1, remove P0 from the schema and template mapping.
 

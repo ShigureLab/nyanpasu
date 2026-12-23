@@ -138,27 +138,24 @@
 本次没有需要列入看板的问题。
 {% endif %}
 
-{% set production = data.simplification.production if data.simplification is defined and data.simplification.production is defined else none -%}
-{% set tests = data.simplification.tests if data.simplification is defined and data.simplification.tests is defined else none -%}
-{% set has_simplification = (production is not none and production.status in ["recommended", "pending", "running", "incomplete"]) or (tests is not none and tests.status in ["recommended", "pending", "running", "incomplete"]) -%}
-{% if has_simplification -%}
+{% set tests = data.simplification.tests if data.simplification is defined else none -%}
+{% if tests is not none and tests.status in ["recommended", "pending", "running", "incomplete"] -%}
 ### 改进建议（非阻塞）
 
 #### 精简
 
-{% for audit, label in [(production, "生产代码"), (tests, "测试")] if audit is not none -%}
-{% if audit.status == "recommended" -%}
+{% if tests.status == "recommended" -%}
 <details open>
-<summary><strong>💡 {{ label }} · {{ audit.entries | length }} 条建议</strong></summary>
+<summary><strong>💡 测试 · {{ tests.entries | length }} 条建议</strong></summary>
 
-{{ audit.summary | md_body }}
+{{ tests.summary | md_body }}
 
 <table>
 <thead>
 <tr><th>范围</th><th>建议</th><th>保留的行为与验证依据</th></tr>
 </thead>
 <tbody>
-{% for entry in audit.entries -%}
+{% for entry in tests.entries -%}
 <tr>
 <td valign="top">{{ entry.scope | md_body }}</td>
 <td valign="top"><strong>{{ decisions[entry.decision] }}</strong><br>{{ entry.alternative | md_body }}</td>
@@ -170,11 +167,10 @@
 
 </details>
 
-{% elif audit.status in ["pending", "running", "incomplete"] -%}
-**{{ label }} · {{ stage_states[audit.status] }}** — {{ audit.summary | md_body }}
+{% else -%}
+**测试 · {{ stage_states[tests.status] }}** — {{ tests.summary | md_body }}
 
 {% endif -%}
-{% endfor -%}
 {% endif -%}
 <div align="right">
 {% set disclosure_brand = "Powered by Nyanpasu" -%}

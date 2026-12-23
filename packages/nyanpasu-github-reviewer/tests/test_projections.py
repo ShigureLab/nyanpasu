@@ -298,6 +298,32 @@ def test_dashboard_requires_a_single_update_contract(payload):
         ProjectionBoardInput.model_validate(payload)
 
 
+@pytest.mark.parametrize("with_tests", [False, True])
+def test_review_update_retires_only_the_legacy_production_section(with_tests):
+    board = json.loads((TEMPLATES_DIR / "review.example.json").read_text())
+    audit = board["simplification"]
+    audit["production"] = {
+        "status": "recommended",
+        "summary": "删除重复缓存。",
+        "entries": [dict(audit["tests"]["entries"][0], decision="remove")],
+    }
+    if not with_tests:
+        del audit["tests"]
+    source = board["source"]
+    request = ProjectionBoardInput(
+        revision=6, inventory_id=source["inventory_id"], changes={"findings": {"F1": {"status": "resolved"}}}
+    )
+    fields = projection_dashboard.board_fields(request, source, board, {})
+    result = apply_patch(board, projection_dashboard.board_patch(board, fields))
+    validate(result, json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
+
+    assert result["findings"]["F1"] == {**board["findings"]["F1"], "status": "resolved"}
+    if with_tests:
+        assert result["simplification"] == {"tests": audit["tests"]}
+    else:
+        assert "simplification" not in result
+
+
 @pytest.mark.anyio
 async def test_review_dashboard_without_projections_previews_and_publishes_one_patch(tmp_path, monkeypatch):
     config = config_for(tmp_path, tmp_path / "definitions")

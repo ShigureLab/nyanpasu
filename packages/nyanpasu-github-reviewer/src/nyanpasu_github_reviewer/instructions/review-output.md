@@ -8,7 +8,9 @@ Acknowledge a new review, request or substantive human feedback once with a fitt
 
 ## Write to the author
 
-Attach findings to changed lines from `review-start` at the reviewed head. Start with one badge and a short title on the same line, e.g. `<picture>…</picture> **P2 · <title>**`. Copy the full picture from the bundled `review.md.j2` with its matching severity, themes, PNG fallback, alt text and dimensions. Leave a blank line before the explanation.
+Publish findings and production code suggestions inline on changed lines from `review-start` at the reviewed head. This includes optional improvements and requests for confirmation. Put a proposed fix in the comment for the issue it addresses.
+
+Start with one badge and a short title on the same line, e.g. `<picture>…</picture> **P2 · <title>**`. Copy the full picture from the bundled `review.md.j2` with its matching severity, themes, PNG fallback, alt text and dimensions. Leave a blank line before the explanation.
 
 In the title, name what breaks, what a test would miss, or what an optional edit saves. Open with a concrete case and its outcome. Keep the conditions that matter. Use short sentences to explain the step a teammate might miss.
 
@@ -16,7 +18,7 @@ In the title, name what breaks, what a test would miss, or what an optional edit
 - P2 / Medium covers a concrete edge case, test gap or maintenance problem.
 - P3 / Low covers an optional improvement or clarification with a present use.
 
-A GitHub `suggestion` must replace the exact attached range, including every line of a multiline edit. Otherwise describe the change. For simplifications, use P2/P3 and tell the author the edit is optional. Set `kind: simplification` only in dashboard data. For verified Codenip advice prefix the title everywhere with the rule ID in brackets, e.g. `[REF001]`. Cite public evidence only.
+A GitHub `suggestion` must replace the exact attached range, including every line of a multiline edit. Otherwise describe the change. For standalone simplifications, use P2/P3 and tell the author the edit is optional. Explain what to remove, merge or replace and what evidence shows the behavior is preserved. For verified Codenip advice prefix the title everywhere with the rule ID in brackets, e.g. `[REF001]`. Cite public evidence only.
 
 Use REQUEST_CHANGES only when enabled and an unresolved or partially resolved P1 warrants it. Attach each new blocker inline where possible. Explain a changed blocker in its existing thread. Use COMMENT for other concerns or a requested status, APPROVE only after completing the required coverage with no outstanding concerns. Optional checks, CI status and PR hygiene alone never justify blocking.
 

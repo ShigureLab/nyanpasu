@@ -59,19 +59,6 @@
     }
   },
   "simplification": {
-    "production": {
-      "status": "recommended",
-      "summary": "配置读取只需一个权威来源；建议移除重复状态。",
-      "entries": [
-        {
-          "scope": "service/config.py 的 enabled 缓存及更新分支",
-          "contract": "配置更新后下一次请求采用新值；调用方为 service/handler.py。",
-          "alternative": "从当前配置派生 enabled，移除独立布尔字段及同步分支。",
-          "decision": "remove",
-          "evidence": "删除实验通过热更新与重载行为测试；所有调用方读取当前配置。尚未做负载验证。"
-        }
-      ]
-    },
     "tests": {
       "status": "completed",
       "summary": "环境变量和配置文件测试保护不同输入边界，保留两组。",
