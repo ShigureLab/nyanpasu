@@ -22,6 +22,7 @@ from nyanpasu_github_reviewer.models import (
     ReviewEvent,
 )
 from nyanpasu_github_reviewer.plugin import GitHubReviewerPlugin
+from nyanpasu_github_reviewer.prompt import review_testing_instructions
 
 HEAD = "a" * 40
 NEXT_HEAD = "b" * 40
@@ -162,6 +163,7 @@ async def test_ci_followup_refreshes_current_state_without_building_review_inven
     assert prepared.steer_key is None  # A dedicated CI turn cannot accept incoming code review requests.
     if failed:
         assert prepared.prompt == queued.prompt
+        assert prepared.developer_instructions.count(review_testing_instructions().strip()) == 1
         assert "Powered by" not in prepared.prompt
     assert prepared.context_key == queued.context_key == "github:owner/repo#1"
     assert prepared.kind == "github_reviewer.review"
@@ -366,6 +368,7 @@ async def test_ci_child_pins_failed_executions_and_uses_configured_fast_model_wi
 
     assert isinstance(prepared, PersistentSubtask)
     assert prepared.kind == "github_reviewer.ci-analysis"
+    assert prepared.developer_instructions.count(review_testing_instructions().strip()) == 1
     assert prepared.revision == HEAD
     assert prepared.inputs["ci_snapshot"]["fingerprint"] == snapshot().fingerprint
     assert prepared.inputs["ci_snapshot"]["failures"][0]["run_attempt"] == 1

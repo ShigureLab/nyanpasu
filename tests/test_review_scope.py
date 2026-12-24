@@ -21,6 +21,7 @@ from nyanpasu.web import WebPluginRuntime
 from nyanpasu_github_reviewer.codenip import codenip_rule_request
 from nyanpasu_github_reviewer.models import GitHubReviewerConfig, PullRequestRef, RepoSettings, ReviewTrigger
 from nyanpasu_github_reviewer.plugin import GitHubReviewerPlugin
+from nyanpasu_github_reviewer.prompt import review_testing_instructions
 from nyanpasu_github_reviewer.scope import (
     build_inventory,
     build_review_delta,
@@ -350,6 +351,7 @@ async def test_correctness_review_returns_independent_evidence_to_the_same_paren
         (record,) = agent.store.subtasks(task.task_id)
         child = agent.store.task_request(record.task_id)
         assert child.kind == kind and child.execution == config.resolve_execution(kind)
+        assert child.developer_instructions.count(review_testing_instructions().strip()) == 1
         assert child.workspace is not None
         assert child.workspace.revision == inventory["head_sha"]
         assert child.memory == MemoryAccess()
@@ -458,6 +460,7 @@ async def test_review_inventory_bounds_children_without_placement_decisions(tmp_
         assert "Behavior is preserved" not in coordinator.metadata["memory_query"]
         assert "REF001" not in coordinator.metadata["memory_query"]
         assert "[RULE_ID]" in coordinator.developer_instructions
+        assert coordinator.developer_instructions.count(review_testing_instructions().strip()) == 1
         assert coordinator.execution is not None and coordinator.execution.model == "gpt-6.2-sol"
         assert set(coordinator.metadata["inputs"]["codenip_rules"]) == {"PR001", "REF001", "REF006"}
         scope = await agent.control.dispatch(
@@ -525,6 +528,7 @@ async def test_review_inventory_bounds_children_without_placement_decisions(tmp_
         assert audit.metadata["inputs"]["rule_id"] == "REF001"
         assert audit.metadata["inputs"]["review_scope"]["files"] == ["helper.py"]
         assert "[REF001]" in audit.developer_instructions
+        assert audit.developer_instructions.count(review_testing_instructions().strip()) == 1
         assert "Behavior is preserved." not in audit.prompt
         with pytest.raises(ValueError, match="workers cannot dispatch"):
             await agent.create_subtask(audit.task_id, codenip)

@@ -25,6 +25,6 @@ When Codenip is enabled for a changed diff, send one `codenip` coordinator the c
 
 ## Resume without repeating work
 
-Keep just enough in `review-plan.json` to resume unfinished questions, owners, evidence and gaps. Before a long experiment or `await`, save progress and update the dashboard if it changed. Await the necessary children together unless an earlier result can advance the review.
+Keep just enough in `review-plan.json` to resume unfinished questions, owners, evidence and gaps. Before `await`, save progress and update the dashboard if it changed. Await the necessary children together unless an earlier result can advance the review.
 
 On return, match results to their revision, requirements and assignment. Cancel obsolete work. Reuse evidence that still applies. Check each answer against the code, including useful simplifications, and follow up only on gaps that could change the decision. If a fix shifts a symptom, trace the underlying cause across affected paths. Recover failed essential checks or report exactly what remains unknown.

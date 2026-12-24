@@ -533,8 +533,7 @@ class GitHubReviewerPlugin:
                     " Decode paths with urllib.parse.unquote_to_bytes for filesystem access. "
                     "Keep the original tokens in reports."
                 )
-            if request.purpose != "codenip":
-                instructions += "\n\n" + review_testing_instructions()
+            instructions += "\n\n" + review_testing_instructions()
             prepared = prepared.model_copy(
                 update={
                     "revision": inventory["head_sha"],

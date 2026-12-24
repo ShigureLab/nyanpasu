@@ -19,6 +19,7 @@ from nyanpasu.store import StateStore
 from nyanpasu_github_reviewer.events import parse_github_event
 from nyanpasu_github_reviewer.models import GitHubReviewerConfig, RepoSettings, ReviewAction, ReviewTrigger
 from nyanpasu_github_reviewer.plugin import GitHubReviewerPlugin, manual_review_event
+from nyanpasu_github_reviewer.prompt import review_testing_instructions
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -129,6 +130,7 @@ async def test_preparation_uses_current_pr_head_for_merged_events(tmp_path: Path
     assert "head-a" not in prepared.prompt
     assert "review_projections" not in prepared.metadata
     assert "`review-dashboard`" in prepared.developer_instructions
+    assert prepared.developer_instructions.count(review_testing_instructions().strip()) == 1
     assert next(tool for tool in plugin.task_control_tools() if tool.name == "review-dashboard").available(prepared)
     assert (
         'Powered by <a href="https://github.com/ShigureLab/nyanpasu">Nyanpasu</a> with runtime-model high'

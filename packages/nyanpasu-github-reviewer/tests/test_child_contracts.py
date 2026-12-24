@@ -9,6 +9,7 @@ from nyanpasu.config import NyanpasuConfig
 from nyanpasu.models import AgentTask, SubtaskRequest, TaskAction, WorkspaceRef
 from nyanpasu.store import StateStore
 from nyanpasu_github_reviewer.plugin import GitHubReviewerPlugin
+from nyanpasu_github_reviewer.prompt import review_testing_instructions
 
 HEAD = "a" * 40
 BASE = "b" * 40
@@ -124,7 +125,7 @@ async def test_questions_and_pinned_assignments_are_visible_under_a_fixed_role(s
         request.model_copy(update={"prompt": "Check the consumer instead", "inputs": {"review_files": [PATHS[1]]}}),
     )
 
-    assert prepared.developer_instructions.strip()
+    assert prepared.developer_instructions.count(review_testing_instructions().strip()) == 1
     assert prepared.developer_instructions == followup.developer_instructions
     assert request.prompt in prepared.prompt
     assert request.prompt not in prepared.developer_instructions
@@ -192,6 +193,7 @@ async def test_independent_design_renders_only_base_and_sourced_design_inputs(sc
     prepared = await plugin.prepare_subtask(parent, request)
 
     visible = prepared.prompt + prepared.developer_instructions
+    assert prepared.developer_instructions.count(review_testing_instructions().strip()) == 1
     assert request.prompt not in visible
     assert HEAD not in visible
     assert not any(path in visible for path in PATHS)

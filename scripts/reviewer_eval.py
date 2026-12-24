@@ -233,7 +233,7 @@ def review_guidance(step: Step, instructions: Path | None, *, managed: bool = Fa
     )
     return (
         guidance + "\n\nOffline evaluation environment: the PR identity is synthetic. "
-        "Apply the review and bounded-testing criteria to the pinned local input and supplied historical context. "
+        "Apply the supplied review instructions to the pinned local input and historical context. "
         "Live GitHub context, labels, CI, publication, dashboards and remote PR analyses are unavailable. "
         + operations
         + "Do not attempt unavailable operations or stop the local review because they are unavailable. "

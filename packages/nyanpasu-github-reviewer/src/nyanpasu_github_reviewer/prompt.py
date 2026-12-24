@@ -230,7 +230,7 @@ def disclosure_footer(runtime: ExecutionTarget) -> str:
 def build_ci_followup_instructions(config: GitHubReviewerConfig, pr: PullRequestRef) -> str:
     return _parent_instructions(config, pr) + (
         "\n\nThis turn handles CI only. Follow `ci-followup.md`. Skip code review and inventory. "
-        "If publication is enabled, only update the CI dashboard section."
+        "If publication is enabled, only update the CI dashboard section.\n\n" + review_testing_instructions()
     )
 
 
