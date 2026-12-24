@@ -71,6 +71,21 @@ def test_completed_review_needs_no_simplification_audit(report: dict) -> None:
         report["stages"][stage]["status"] = "completed"
 
 
+def test_approval_distinguishes_review_and_ci_heads(report: dict) -> None:
+    report.update(status="approved", findings={})
+    review_head = report["source"]["head_sha"]
+    ci_head = "a" * 40
+    report["ci"]["source"]["head_sha"] = ci_head
+    output, _ = render(report)
+    assert "**审查状态：** ✅ 已通过（仅限下方审查版本，CI 检查版本不同）" in output
+    assert f"**审查版本：** {review_head}" in output
+    assert f"**检查版本：** {ci_head}" in output
+
+    # A job can test a synthetic merge commit even when both PR heads match.
+    report["source"]["head_sha"] = ci_head
+    assert "CI 检查版本不同" not in render(report)[0]
+
+
 def test_findings_can_be_delivered_before_general_completion(report: dict) -> None:
     validator = Draft202012Validator(json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
     report.pop("simplification")
