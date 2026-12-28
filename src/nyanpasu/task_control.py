@@ -68,11 +68,11 @@ class InspectRequest(BaseModel):
 class TurnControl:
     control_prompt: str
     file: Path
-    memory_context: MemoryContext
+    memory_context: MemoryContext | None
 
     @property
     def prompt(self) -> str:
-        return self.control_prompt + self.memory_context.prompt
+        return self.control_prompt + self.memory_context.prompt if self.memory_context else ""
 
 
 class TaskControl:
@@ -160,7 +160,7 @@ class TaskControl:
         return tuple(tool for tool in self._task_tools(task).values() if tool.available(task))
 
     @contextlib.asynccontextmanager
-    async def turn(self, task_id: str):
+    async def turn(self, task_id: str, *, initialize: bool = True):
         task = await to_thread.run_sync(self.agent.store.task_request, task_id)
         tools = self.available_tools(task)
         async with self._lock:
@@ -175,6 +175,10 @@ class TaskControl:
         control.write_text(json.dumps({"socket": str(self.path), "token": token, "timeouts": timeouts}))
         control.chmod(0o600)
         try:
+            # A new capability belongs to this process. The instructions belong to the native session.
+            if not initialize:
+                yield TurnControl("", control, None)
+                return
             command = shlex.join(client_command())
             memory_context = await self.agent.memory_plugin.context(task)
             prompt = (

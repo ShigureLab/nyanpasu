@@ -28,20 +28,23 @@ def request(method, result):
 
 def main():
     session, *args = sys.argv[1:]
-    assert args[:-1] == ["--sandbox", "acp", "--add-dir"]
-    rules = (Path(args[-1]) / ".agents/rules/nyanpasu-0000.md").read_text()
-    assert rules.startswith("---\ntrigger: always_on\n---\n")
-    assert rules.count("Nyanpasu task control") == 1
     control = os.environ["NYANPASU_CONTROL_FILE"]
-    assert Path(control).is_file() and control not in rules
+    assert Path(control).is_file()
     assert os.environ["GEMINI_API_KEY"] == "provided" and "NYANPASU__SERVER__TOKEN" not in os.environ
     log = Path.home() / ".gemini/antigravity-cli/brain" / session / ".system_generated/logs/transcript_full.jsonl"
     log.parent.mkdir(parents=True, exist_ok=True)
     assert request("initialize", {"protocolVersion": 1})["protocolVersion"] == 1
     if log.exists():
+        assert args == ["--sandbox", "acp"]
         params = request("session/resume", {"sessionId": session})
         assert params["sessionId"] == session
     else:
+        assert args[:3] == ["--sandbox", "acp", "--add-dir"] and args[4] == "--agent"
+        agent = Path(args[3]) / ".agents/agents" / args[5] / "agent.md"
+        instructions = agent.read_text()
+        assert instructions.startswith(f"---\nname: {args[5]}\n")
+        assert instructions.count("Nyanpasu task control") == 1
+        assert "role 0" in instructions and control not in instructions
         params = request("session/new", {"sessionId": session})
     assert params["cwd"] == str(Path.cwd()) and params["mcpServers"] == []
     for key, value in (("model", "local"), ("thought_level", "high")):
@@ -51,7 +54,6 @@ def main():
     assert prompt["method"] == "session/prompt" and prompt["params"]["sessionId"] == session
     text = prompt["params"]["prompt"][0]["text"]
     assert "Nyanpasu task control" not in text and "role " not in text and control not in text
-    assert ("role 1" if log.exists() else "role 0") in rules
     send(id=1, method="session/request_permission", params={"sessionId": session})
     assert receive()["result"]["outcome"]["outcome"] == "cancelled"
 

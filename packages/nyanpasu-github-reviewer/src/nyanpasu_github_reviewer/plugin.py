@@ -14,7 +14,6 @@ from nyanpasu_github.gh import GitHubCommandError, GitHubSignatureError, gh_json
 from nyanpasu_github.models import GitHubIntegrationConfig, github_integration_from_config
 from nyanpasu_github.workspace import pull_request_workspace_ref
 from nyanpasu_memory.consolidation import MemoryPolicy
-from nyanpasu_memory.context import build_memory_context
 from nyanpasu_memory.store import MemoryAccess, MemoryService, Participation
 
 from nyanpasu.control_tools import EmptyInput, ToolSpec
@@ -816,7 +815,6 @@ class GitHubReviewerPlugin:
         return finish(f"{message} {dashboard['url']}")
 
     def _steer_review(self, active: AgentTask, updates: tuple[AgentTask, ...]) -> str:
-        assert self.runtime is not None
         triggers = tuple(ReviewTrigger.model_validate(raw) for item in updates for raw in item.metadata["triggers"])
         scope = active.metadata["reviewer_scope"]
         covered = {name.casefold() for name in scope["requested"]}
@@ -825,22 +823,7 @@ class GitHubReviewerPlugin:
             for t in triggers
             if t.kind == "reviewer_perspective" and t.reviewer.casefold() not in covered
         }
-        reviewers = tuple(additions.values())
-        prompt = steer_review_prompt(triggers, reviewers)
-        config = self.runtime.config
-        profile = config.memory.profile(active.kind)
-        if (
-            reviewers
-            and config.memory.enabled
-            and active.memory.read_domains
-            and "self" in profile.read
-            and profile.max_tokens
-        ):
-            # New reviewers were outside the original recall scope. Include only their matching checks.
-            checks = MemoryService(config.memory_dir).reviewer_profiles(active.memory, scope["repository"])
-            metadata = {**active.metadata, "reviewer_scope": {**scope, "requested": reviewers}}
-            prompt += build_memory_context(active.model_copy(update={"metadata": metadata}), (), profile, checks).prompt
-        return prompt
+        return steer_review_prompt(triggers, tuple(additions.values()))
 
     def _prepare_review(
         self, task: AgentTask, coalesced: tuple[AgentTask, ...], context: AgentContext | None
@@ -939,7 +922,7 @@ class GitHubReviewerPlugin:
             else inventory["merge_base_sha"]
         )
         metadata["review_from_sha"] = start
-        if workspace is not None and task.memory.read_domains:
+        if workspace is not None and task.memory.read_domains and not (context and context.thread_id):
             paths = [item["path"] for item in inventory["files"]]
             metadata["memory_query"] += "\n" + diff_query(workspace.local_path, inventory, paths, start)
         prompt = build_review_prompt(

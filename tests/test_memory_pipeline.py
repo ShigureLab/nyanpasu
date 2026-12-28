@@ -225,9 +225,9 @@ async def test_completed_root_runs_read_only_background_pipeline(tmp_path, monke
     original_turn = agent.control.turn
 
     @contextlib.asynccontextmanager
-    async def recorded_control(identity):
+    async def recorded_control(identity, *, initialize):
         controls.append(identity)
-        async with original_turn(identity) as control:
+        async with original_turn(identity, initialize=initialize) as control:
             injected.append(json.loads(json.dumps(asdict(control.memory_context))))
             yield control
 

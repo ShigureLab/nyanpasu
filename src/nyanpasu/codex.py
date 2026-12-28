@@ -2,11 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import json
 import os
 from collections import deque
-from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol
@@ -25,14 +23,6 @@ if TYPE_CHECKING:
 
 SUBPROCESS_BUFFER_LIMIT = 64 * 1024 * 1024
 TASK_CONTEXT_PREFIX = "Nyanpasu task context "
-
-
-@dataclass(frozen=True)
-class CodexTaskContext:
-    context_key: str
-    instructions: str
-    memory: str = ""
-    control: str = ""
 
 
 class CodexTurnError(RuntimeError):
@@ -94,7 +84,6 @@ class CodexAppServerBackend:
         developer_instructions: str = "",
         on_started: ExecutionStarted | None = None,
         output_schema: dict[str, Any] | None = None,
-        task_context: CodexTaskContext | None = None,
     ) -> RunResult:
         key: tuple[str, str] | None = None
         try:
@@ -115,32 +104,19 @@ class CodexAppServerBackend:
             thread = (await self._request("thread/resume" if thread_id else "thread/start", thread_params))["thread"]
             active_thread_id = str(thread["id"])
             await self._request("thread/memoryMode/set", {"threadId": active_thread_id, "mode": "disabled"})
-            if on_started:
-                await on_started(active_thread_id, None)
-            items = []
-            if task_context is not None:
-                task_digest = hashlib.sha256(task_context.context_key.encode()).hexdigest()
-                task_prefix = f"{TASK_CONTEXT_PREFIX}{task_digest} "
-                sections = {"instructions": f"{task_prefix}instructions\n\n{task_context.instructions}"}
-                if task_context.control:
-                    sections["control"] = f"{task_prefix}control\n\n{task_context.control}"
-                if task_context.memory:
-                    sections["memory"] = f"{task_prefix}memory\n\n{task_context.memory}"
-                path = thread.get("path") if thread_id else None
-                retained = (
-                    await asyncio.to_thread(_retained_task_context, self.native_home, Path(path), task_prefix, sections)
-                    if path
-                    else set()
-                )
-                items.extend(_developer_message(text) for section, text in sections.items() if section not in retained)
-            if developer_instructions:
-                items.append(_developer_message(developer_instructions))
-            if items:
-                # Inject only sections absent from the restored history. additionalContext truncates long blocks.
+            instructions = []
+            if thread_id is None and developer_instructions:
+                instructions = [f"{TASK_CONTEXT_PREFIX}session\n\n{developer_instructions}"]
+            elif thread_id and thread.get("path"):
+                instructions = await asyncio.to_thread(_compacted_instructions, self.native_home, Path(thread["path"]))
+            if instructions:
+                # additionalContext truncates long blocks. Developer items survive ordinary resumes.
                 await self._request(
                     "thread/inject_items",
-                    {"threadId": active_thread_id, "items": items},
+                    {"threadId": active_thread_id, "items": [_developer_message(text) for text in instructions]},
                 )
+            if on_started:
+                await on_started(active_thread_id, None)
             start = asyncio.create_task(
                 self._request(
                     "turn/start",
@@ -527,26 +503,21 @@ def _developer_message(text: str) -> dict[str, Any]:
     return {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": text}]}
 
 
-def _retained_task_context(root: Path, path: Path, task_prefix: str, sections: dict[str, str]) -> set[str]:
-    # A long tool result may put still-active instructions far behind the tail.
-    # Stream the journal and keep only the latest version of each section.
-    retained: set[str] = set()
+def _compacted_instructions(root: Path, path: Path) -> list[str]:
+    """Restore only recorded developer items actually dropped by a native compaction."""
+    recorded: dict[str, str] = {}
+    missing: dict[str, str] = {}
 
     def observe(item: dict) -> None:
         if item.get("role") != "developer":
             return
         for part in item.get("content", []):
             text = part.get("text", "")
-            if not text.startswith(TASK_CONTEXT_PREFIX):
-                continue
-            if not text.startswith(task_prefix):
-                retained.clear()
-                continue
-            section = text.partition("\n")[0].removeprefix(task_prefix)
-            if sections.get(section) == text:
-                retained.add(section)
-            else:
-                retained.discard(section)
+            if text.startswith(TASK_CONTEXT_PREFIX):
+                # Older sessions stored one message per section.
+                section = text.partition("\n")[0].rsplit(" ", 1)[-1]
+                recorded[section] = text
+                missing.pop(section, None)
 
     marker = TASK_CONTEXT_PREFIX.encode()
     try:
@@ -557,16 +528,17 @@ def _retained_task_context(root: Path, path: Path, task_prefix: str, sections: d
                 entry = json.loads(line)
                 kind, payload = entry["type"], entry["payload"]
                 if kind == "compacted":
-                    retained.clear()
+                    missing = recorded.copy()
                     for item in payload.get("replacement_history") or ():
                         observe(item)
                 elif kind == "event_msg" and payload.get("type") == "thread_rolled_back":
-                    retained.clear()
+                    recorded.clear()
+                    missing.clear()
                 elif kind == "response_item":
                     observe(payload)
     except (OSError, ValueError):
-        return set()
-    return retained
+        return []
+    return list(missing.values())
 
 
 def safe_codex_env(config: NyanpasuConfig, name: str = "codex", *, control_file: Path | None = None) -> dict[str, str]:

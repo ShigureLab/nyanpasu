@@ -723,7 +723,7 @@ async def test_restart_preserves_admitted_execution_and_session_workspace(
     await second.shutdown()
 
     assert [thread for _, thread in resumed_backend.calls] == ["thread-1", session_id]
-    assert resumed_backend.instructions[0].split("\nNyanpasu task control")[0] == request.role_instructions
+    assert resumed_backend.instructions == ["", ""]
     assert "Continue from the saved conversation" in resumed_backend.prompts[0]
     assert resumed_backend.executions == [admitted_execution, admitted_execution]
     assert "Continue from the saved conversation" not in resumed_backend.prompts[1]
@@ -911,26 +911,35 @@ async def test_restart_keeps_prepared_request_and_does_not_run_coalesced_childre
 
 
 @pytest.mark.anyio
-async def test_agent_combines_default_and_task_instructions_on_resume(tmp_path: Path) -> None:
-    config = _config(tmp_path)
+@pytest.mark.parametrize("backend", ["codex", "claude", "agy"])
+async def test_agent_initializes_only_the_first_native_turn(tmp_path: Path, monkeypatch, backend) -> None:
+    config = _with_backend(_config(tmp_path), backend)
     store = StateStore(config.db_path)
-    codex = FakeCodex()
+    worker = FakeCodex()
     agent = AgentService(
-        config, store=store, worktrees=FakeWorktrees(tmp_path / "worktrees"), backends=fake_backends(config, codex)
+        config,
+        store=store,
+        worktrees=FakeWorktrees(tmp_path / "worktrees"),
+        backends=fake_backends(config, worker, backend),
     )
+    recall = AsyncMock(wraps=agent.memory_plugin.context)
+    monkeypatch.setattr(agent.memory_plugin, "context", recall)
     task = _task("task-1").model_copy(update={"developer_instructions": "Persistent role."})
-
-    await agent.run_now(task)
-
-    await agent.run_now(task.model_copy(update={"task_id": "task-2", "dedupe_key": "task-2"}))
-
-    assert codex.instructions[0] == codex.instructions[1]
-    assert codex.instructions[0].count("Nyanpasu task control") == 1
-    assert codex.instructions[0].startswith(f"{DEFAULT_INSTRUCTIONS}\n\nPersistent role.")
-    assert all(text.count(DEFAULT_INSTRUCTIONS) == 1 for text in codex.instructions)
-    assert all(DEFAULT_INSTRUCTIONS not in prompt and "Persistent role." not in prompt for prompt in codex.prompts)
-    assert all("yield_time_ms=20000" in instructions for instructions in codex.instructions)
-    assert codex.calls[1][1] == "thread-1"
+    try:
+        await agent.run_now(task)
+        await agent.run_now(task.model_copy(update={"task_id": "task-2", "dedupe_key": "task-2"}))
+        recall.assert_awaited_once()
+        first, resumed = worker.instructions
+        assert first.startswith(f"{DEFAULT_INSTRUCTIONS}\n\nPersistent role.")
+        assert first.count("Nyanpasu task control") == 1
+        assert ("yield_time_ms=20000" in first) == (backend == "codex")
+        assert resumed == ""
+        assert all(DEFAULT_INSTRUCTIONS not in prompt and "Persistent role." not in prompt for prompt in worker.prompts)
+        assert worker.calls[1][1] == "thread-1"
+        (receipt,) = store.task_turns("task-2")
+        assert receipt["memory_context_json"] is None and receipt["developer_instructions"] is None
+    finally:
+        await agent.shutdown()
 
 
 def test_legacy_task_uses_builtin_defaults_without_replaying_stored_documents() -> None:
@@ -1096,10 +1105,8 @@ async def test_reviewer_events_during_review_resume_with_completed_task_head(tmp
     assert "head-a" in codex.prompts[0]
     assert "head-c" in codex.prompts[1]
     assert codex.calls[1][1] == "thread-1"
-    assert (
-        codex.instructions[0].split("\nNyanpasu task control")[0]
-        == codex.instructions[1].split("\nNyanpasu task control")[0]
-    )
+    assert "Nyanpasu task control" in codex.instructions[0]
+    assert codex.instructions[1] == ""
     context = agent.store.get_context(first.context_key)
     assert context is not None and context.revision == "head-c"
     await agent.shutdown()
@@ -1131,8 +1138,8 @@ def fake_backends(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("backend", ["codex", "claude"])
-async def test_capture_only_claude_instructions_matches_the_actual_backend_call(tmp_path: Path, backend: str):
+@pytest.mark.parametrize("backend", ["codex", "claude", "agy"])
+async def test_capture_instructions_matches_the_actual_backend_call(tmp_path: Path, backend: str):
     config = _with_backend(_config(tmp_path), backend)
     execution = FakeCodex()
     store = StateStore(config.db_path)
@@ -1145,7 +1152,7 @@ async def test_capture_only_claude_instructions_matches_the_actual_backend_call(
     task = _task("captured").model_copy(update={"developer_instructions": "Review the required behavior."})
     await agent.run_now(task)
     captured = store.task_turns(task.task_id)[0]["developer_instructions"]
-    if backend == "claude":
+    if backend != "codex":
         assert captured == execution.instructions[0]
         assert captured.startswith(task.role_instructions)
         assert "Nyanpasu task control" in captured

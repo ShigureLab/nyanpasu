@@ -29,7 +29,7 @@ from nyanpasu_memory.store import (
 
 from nyanpasu.agy import AgyBackend
 from nyanpasu.backends import Backends
-from nyanpasu.codex import CodexAppServerBackend, CodexTaskContext, CodexTurnError
+from nyanpasu.codex import CodexAppServerBackend, CodexTurnError
 from nyanpasu.git_ops import WorktreeManager
 from nyanpasu.models import (
     AgentContext,
@@ -670,7 +670,8 @@ class AgentService:
         memory_context = None
         developer_instructions = self.memory_plugin.job_instructions if memory_job else ""
 
-        async def on_started(thread_id: str, turn_id: str | None) -> None:
+        async def bind_execution(thread_id: str, turn_id: str | None) -> None:
+            nonlocal memory_context, developer_instructions
             await to_thread.run_sync(
                 functools.partial(
                     self.store.bind_task_execution,
@@ -680,16 +681,27 @@ class AgentService:
                     backend_name,
                     context=context,
                     memory_context=memory_context,
-                    developer_instructions=developer_instructions if execution.driver != "codex" else None,
+                    developer_instructions=(developer_instructions or None) if execution.driver != "codex" else None,
                 )
             )
+            # A fallback or permission continuation may bind more turns in this same invocation.
+            if turn_id is not None and not memory_job:
+                memory_context = None
+                developer_instructions = ""
+
+        async def on_started(thread_id: str, turn_id: str | None) -> None:
+            await bind_execution(thread_id, turn_id)
             if not await to_thread.run_sync(self.store.task_is_active, task.task_id):
                 raise asyncio.CancelledError
 
             if turn_id and task.steer_key and isinstance(backend, (CodexAppServerBackend, AgyBackend)):
                 await self._start_steering(task, functools.partial(backend.steer_turn, thread_id, turn_id))
 
-        control_context = contextlib.nullcontext(None) if memory_job else self.control.turn(task.task_id)
+        control_context = (
+            contextlib.nullcontext(None)
+            if memory_job
+            else self.control.turn(task.task_id, initialize=context.thread_id is None)
+        )
         async with (
             control_context as control,
             self.backends.turn(backend_name, control_file=control.file if control else None) as backend,
@@ -698,28 +710,17 @@ class AgentService:
                 result = await self.memory_plugin.run_job(task, backend, context.session_worktree, on_started)
             else:
                 assert control is not None
-                memory_context = asdict(control.memory_context)
-                role_instructions = task.role_instructions
-                run_turn = backend.run_turn
-                if isinstance(backend, CodexAppServerBackend):
-                    if first_child_turn:
-                        assert context.thread_id is not None
-                        await backend.ensure_unarchived(context.thread_id)
-                    run_turn = functools.partial(
-                        backend.run_turn,
-                        task_context=CodexTaskContext(
-                            task.context_key,
-                            role_instructions,
-                            memory=control.memory_context.prompt,
-                            control=control.control_prompt + "\n" + CODEX_WAIT_INSTRUCTIONS,
-                        ),
-                    )
-                else:
+                if control.memory_context is not None:
+                    memory_context = asdict(control.memory_context)
+                    role_instructions = task.role_instructions
                     developer_instructions = role_instructions + control.prompt
                     if execution.driver == "codex":
                         developer_instructions += "\n\n" + CODEX_WAIT_INSTRUCTIONS
+                if isinstance(backend, CodexAppServerBackend) and first_child_turn:
+                    assert context.thread_id is not None
+                    await backend.ensure_unarchived(context.thread_id)
                 try:
-                    result = await run_turn(
+                    result = await backend.run_turn(
                         cwd=context.session_worktree,
                         prompt=prompt,
                         developer_instructions=developer_instructions,
@@ -736,18 +737,7 @@ class AgentService:
             thread_id=result.thread_id,
             revision=task.workspace.revision if task.workspace else context.revision,
         )
-        await to_thread.run_sync(
-            functools.partial(
-                self.store.bind_task_execution,
-                task.task_id,
-                result.thread_id,
-                result.turn_id,
-                backend_name,
-                context=context,
-                memory_context=memory_context,
-                developer_instructions=developer_instructions if execution.driver != "codex" else None,
-            )
-        )
+        await bind_execution(result.thread_id, result.turn_id)
         pending = [
             identity
             for identity in await to_thread.run_sync(self.store.unconsumed_subtasks, task.task_id)

@@ -28,7 +28,7 @@ rpc_timeout_seconds = 60
 driver = "claude-code"
 
 [backends.claude.process]
-command = ["claude", "--permission-prompts", "none", "--system-prompt-snapshot", "off"]
+command = ["claude", "--permission-prompts", "none", "--system-prompt-snapshot", "on"]
 pass_env = ["ANTHROPIC_API_KEY", "NYANPASU_GITHUB_TOKEN"]
 
 [backends.claude.defaults]

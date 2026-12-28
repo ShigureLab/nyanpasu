@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from nyanpasu.codex import CodexAppServerBackend, CodexTaskContext, _retained_task_context
+from nyanpasu.codex import CodexAppServerBackend, _compacted_instructions
 from nyanpasu.config import CodexBackendConfig, NyanpasuConfig, ProcessConfig
 from nyanpasu.models import AgentTask, TaskAction
 from nyanpasu.targets import ExecutionTarget
@@ -132,56 +132,7 @@ async def test_followup_restores_archived_native_history(tmp_path, codex_respons
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("legacy_session", [False, True])
-async def test_resumed_turn_delivers_current_instructions_to_model(tmp_path, codex_responses, legacy_session):
-    config, execution, requests = codex_responses
-
-    class LegacyBackend(CodexAppServerBackend):
-        async def _request(self, method, params):
-            # Reproduce persisted sessions created before per-turn context delivery.
-            if method == "thread/start":
-                params["developerInstructions"] = instructions
-            elif method == "thread/inject_items":
-                return {}
-            return await super()._request(method, params)
-
-    thread_id = None
-    for index in range(2):
-        control = tmp_path / f"control-{index}.json"
-        control.write_text("{}")
-        # Real role/tool/memory instructions are much longer than the
-        # app-server's truncated additionalContext entries. Keep the changing
-        # capability in the middle, where that truncation would remove it.
-        instructions = (
-            "Follow the current review workflow.\n" * 400
-            + f"Current task control file: {control}\n"
-            + "Use the current tools and preserve prior evidence.\n" * 400
-        )
-        backend_type = LegacyBackend if legacy_session and index == 0 else CodexAppServerBackend
-        backend = backend_type(config)
-        try:
-            result = await backend.run_turn(
-                cwd=tmp_path,
-                prompt="Return done.",
-                thread_id=thread_id,
-                developer_instructions=instructions,
-                execution=execution,
-            )
-            assert result.final_message == "done"
-            thread_id = result.thread_id
-            developer_text = _developer_text(requests[-1])
-            assert instructions in developer_text
-            if index:
-                assert not (tmp_path / "control-0.json").exists()
-                assert developer_text.rfind(str(control)) > developer_text.rfind(str(tmp_path / "control-0.json"))
-        finally:
-            await backend.close()
-            control.unlink()
-    assert len(requests) == 2
-
-
-@pytest.mark.anyio
-async def test_resumed_task_reuses_context_until_it_changes_or_is_compacted(tmp_path, codex_responses):
+async def test_resumed_task_restores_original_context_only_after_compaction(tmp_path, codex_responses):
     config, execution, requests = codex_responses
     (tmp_path / "AGENTS.md").write_text("Use the workspace conventions.")
     task = AgentTask(
@@ -192,21 +143,11 @@ async def test_resumed_task_reuses_context_until_it_changes_or_is_compacted(tmp_
         developer_instructions="Follow the current review workflow.\n" * 800,
     )
     role = task.role_instructions
-    revised_role = "Follow the revised review workflow.\n" * 800
     original = "Authorized memory summaries: revision one\n" * 150
-    updated = "Authorized memory summaries: revision two\n" * 150
-    thread_id = None
-    cases = [
-        ("task-a", role, original, 1),
-        ("task-a", role, original, 1),
-        ("task-a", role, updated, 1),
-        ("task-a", revised_role, updated, 1),
-        ("task-b", revised_role, updated, 2),
-        ("task-b", revised_role, updated, 1),
-        ("task-b", revised_role, updated, 1),
-    ]
     control_text = "Nyanpasu task control: use the private client."
-    for index, (task_id, instructions, memory, copies) in enumerate(cases):
+    instructions = role + "\n" + control_text + "\n" + original
+    thread_id = None
+    for index in range(4):
         control = tmp_path / f"control-{index}.json"
         control.write_text("{}")
         backend = CodexAppServerBackend(config, control_file=control)
@@ -215,7 +156,7 @@ async def test_resumed_task_reuses_context_until_it_changes_or_is_compacted(tmp_
                 cwd=tmp_path,
                 prompt="Return done.",
                 thread_id=thread_id,
-                task_context=CodexTaskContext(task_id, instructions, memory, control_text),
+                developer_instructions=instructions if index == 0 else "",
                 execution=execution,
             )
         finally:
@@ -227,12 +168,12 @@ async def test_resumed_task_reuses_context_until_it_changes_or_is_compacted(tmp_
         if index < 2:
             assert json.dumps(requests[-1]["input"]).count("Use the workspace conventions.") == 1
             assert "Use the workspace conventions." not in developer_text
-        assert developer_text.count(instructions) == copies
-        assert developer_text.count(memory) == copies
-        assert developer_text.count(control_text) == copies
+        assert developer_text.count(instructions) == 1
+        assert developer_text.count(original) == 1
+        assert developer_text.count(control_text) == 1
         assert str(control) not in developer_text
 
-        if index == 4:
+        if index == 1:
             # Replay the compaction shape observed in Relax #688: the replacement
             # history no longer contains the previously injected developer messages.
             (rollout,) = backend.native_home.glob(f"sessions/**/rollout-*{thread_id}.jsonl")
@@ -245,15 +186,10 @@ async def test_resumed_task_reuses_context_until_it_changes_or_is_compacted(tmp_
             }
             with rollout.open("a") as stream:
                 stream.write(json.dumps(compacted) + "\n")
-            assert original in developer_text
-        elif index > 4:
-            assert original not in developer_text
-            assert str(tmp_path / "control-4.json") not in developer_text
-
-    assert len(requests) == len(cases)
+    assert len(requests) == 4
 
 
-def test_retained_sections_survive_long_rollouts_and_follow_replacement_history(tmp_path):
+def test_compaction_restores_only_missing_sections_of_older_sessions(tmp_path):
     path = tmp_path / "rollout.jsonl"
     prefix = "Nyanpasu task context key "
     sections = {k: f"{prefix}{k}\n\ncurrent" for k in ("instructions", "memory", "control")}
@@ -265,13 +201,15 @@ def test_retained_sections_survive_long_rollouts_and_follow_replacement_history(
         with path.open("a") as f:
             print(json.dumps({"type": kind, "payload": payload}), file=f)
 
+    record("response_item", message("Nyanpasu task context old instructions\n\nstale"))
+    record("response_item", message("Nyanpasu task context old memory\n\nstale"))
     for text in sections.values():
         record("response_item", message(text))
     record("response_item", {"type": "function_call_output", "output": "z" * (4 * 1024 * 1024)})
-    assert _retained_task_context(tmp_path, path, prefix, sections) == set(sections)
-    record("response_item", message(sections["memory"] + " changed"))
-    assert _retained_task_context(tmp_path, path, prefix, sections) == {"instructions", "control"}
+    assert not _compacted_instructions(tmp_path, path)
     record("compacted", {"replacement_history": [message(sections["control"])]})
-    assert _retained_task_context(tmp_path, path, prefix, sections) == {"control"}
+    assert _compacted_instructions(tmp_path, path) == [sections["instructions"], sections["memory"]]
+    record("response_item", message(sections["instructions"]))
+    assert _compacted_instructions(tmp_path, path) == [sections["memory"]]
     record("event_msg", {"type": "thread_rolled_back"})
-    assert not _retained_task_context(tmp_path, path, prefix, sections)
+    assert not _compacted_instructions(tmp_path, path)

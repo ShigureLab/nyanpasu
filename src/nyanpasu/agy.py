@@ -31,26 +31,27 @@ AFTER_PERMISSION_DENIAL = (
 
 
 @contextlib.contextmanager
-def system_rules(instructions: str):
-    """ACP and print mode reload always-on rules on resume, outside the conversation history."""
+def session_agent(instructions: str, *, structured: bool = False):
+    """The CLI saves the selected agent in the session. Keep its source outside the project."""
     if not instructions:
         yield []
         return
-    with tempfile.TemporaryDirectory(prefix="nyanpasu-rules-") as folder:
-        rules = Path(folder) / ".agents/rules"
-        rules.mkdir(parents=True)
-        # Treat embedded file includes as literal text, including those in recalled evidence.
-        body = instructions.replace("@[", "@\u200b[").encode()
-        header = b"---\ntrigger: always_on\n---\n"
-        limit = 24_000 - len(header)
-        index = 0
-        while body:
-            end = body.rfind(b"\n", 0, limit) + 1 if len(body) > limit else len(body)
-            chunk = body[:end] if end else body[:limit].decode(errors="ignore").encode()
-            (rules / f"nyanpasu-{index:04}.md").write_bytes(header + chunk)
-            body = body[len(chunk) :]
-            index += 1
-        yield ["--add-dir", folder]
+    with tempfile.TemporaryDirectory(prefix="nyanpasu-agent-") as folder:
+        # Treat file references in recalled evidence as literal text.
+        body = instructions.replace("@[", "@\u200b[")
+        if structured:
+            # In CLI 1.6.4 a custom agent suppresses the schema finish tool.
+            # One-shot memory jobs can use an always-on rule instead.
+            rule = Path(folder) / ".agents/rules/nyanpasu.md"
+            rule.parent.mkdir(parents=True)
+            rule.write_text(f"---\ntrigger: always_on\n---\n{body}", encoding="utf-8")
+            yield ["--add-dir", folder]
+            return
+        name = f"nyanpasu-{uuid4().hex}"
+        agent = Path(folder) / ".agents/agents" / name / "agent.md"
+        agent.parent.mkdir(parents=True)
+        agent.write_text(f"---\nname: {name}\ndescription: Nyanpasu task agent\n---\n{body}", encoding="utf-8")
+        yield ["--add-dir", folder, "--agent", name]
 
 
 class AgyBackend:
@@ -89,6 +90,7 @@ class AgyBackend:
     ) -> RunResult:
         if thread_id is not None:
             thread_id = str(UUID(thread_id))
+            developer_instructions = ""
         if output_schema is not None:
             return await self._structured_turn(
                 cwd=cwd,
@@ -141,7 +143,7 @@ class AgyBackend:
                 return
             raise PermissionError("agy tool permission denied; task completion unconfirmed, see the session transcript")
 
-        with system_rules(developer_instructions) as flags:
+        with session_agent(developer_instructions) as flags:
             returncode, stderr = await self._runner.interact(
                 [*self.config.process.command, "acp", *flags],
                 cwd=cwd,
@@ -207,7 +209,7 @@ class AgyBackend:
             elif event.get("event") == "result":
                 result = event["result"]
 
-        with system_rules(instructions) as flags:
+        with session_agent(instructions, structured=True) as flags:
             returncode, stderr = await self._runner.run(
                 [*argv, *flags],
                 cwd=cwd,

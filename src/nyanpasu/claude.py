@@ -109,7 +109,7 @@ class ClaudeBackend:
             argv.extend(["--effort", settings.reasoning])
         if options.allowed_tools:
             argv.extend(["--allowedTools", ",".join(options.allowed_tools)])
-        if instructions:
+        if instructions and not resume:
             argv.extend(["--append-system-prompt", instructions])
         if output_schema is not None:
             argv.extend(["--json-schema", json.dumps(output_schema)])

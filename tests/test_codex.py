@@ -177,7 +177,6 @@ def test_app_server_requests_include_approvals_reviewer(tmp_path: Path) -> None:
         "turn/start",
         "thread/resume",
         "thread/memoryMode/set",
-        "thread/inject_items",
         "turn/start",
     ]
     for method, params in backend.requests:
@@ -201,17 +200,15 @@ def test_app_server_requests_include_approvals_reviewer(tmp_path: Path) -> None:
             assert "excludeTurns" not in params
         assert params["config"] == {"model_reasoning_effort": "medium"}
         assert "developerInstructions" not in params
-    for (_, params), text in zip(backend.requests[3::4], ("review", "new commit"), strict=True):
+    for (_, params), text in zip([backend.requests[3], backend.requests[-1]], ("review", "new commit"), strict=True):
         assert params["effort"] == "medium"
         assert params["input"] == [{"type": "text", "text": text, "text_elements": []}]
         assert "developerInstructions" not in params
-    for (_, params), instructions in zip(backend.requests[2::4], ("review role", "updated review role"), strict=True):
-        assert params == {
-            "threadId": "thread-1",
-            "items": [
-                {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": instructions}]}
-            ],
-        }
+    injected = backend.requests[2][1]
+    assert injected["threadId"] == "thread-1"
+    (item,) = injected["items"]
+    assert item["role"] == "developer"
+    assert item["content"][0]["text"].endswith("review role")
 
 
 def test_app_server_server_requests_are_answered_for_daemon_mode(tmp_path: Path) -> None:

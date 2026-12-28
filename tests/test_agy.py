@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock, call
 import pytest
 
 from nyanpasu.agent import AgentService
-from nyanpasu.agy import AgyBackend, AgyClient, system_rules
+from nyanpasu.agy import AgyBackend, AgyClient, session_agent
 from nyanpasu.backends import Backends
 from nyanpasu.config import NyanpasuConfig
 from nyanpasu.models import DEFAULT_INSTRUCTIONS, AgentTask, TaskAction
@@ -80,11 +80,11 @@ async def test_named_backend_runs_and_resumes_native_conversation_after_restart(
     assert detail["runtime"]["model"] == "gemini-4-neon-high" and detail["runtime"]["backend"] == "google"
     snapshot = await reader.snapshot("google:" + SESSION)
     assert [turn["id"] for turn in snapshot.turns] == turn_ids
-    assert [e.task_id for e in snapshot.entries] == ["task0"] * 3 + ["task1"] * 3
-    assert [e.kind for e in snapshot.entries] == ["instructions", "input", "message"] * 2
+    assert [e.task_id for e in snapshot.entries] == ["task0"] * 3 + ["task1"] * 2
+    assert [e.kind for e in snapshot.entries] == ["instructions", "input", "message", "input", "message"]
+    assert snapshot.entries[0].blocks[0].preview.startswith(f"{DEFAULT_INSTRUCTIONS}\n\nrole 0")
     for n in range(2):
-        assert snapshot.entries[3 * n].blocks[0].preview.startswith(f"{DEFAULT_INSTRUCTIONS}\n\nrole {n}")
-        assert snapshot.entries[3 * n + 1].blocks[0].preview == f"work\n第 {n} 轮"
+        assert snapshot.entries[2 * n + 1].blocks[0].preview == f"work\n第 {n} 轮"
 
     usage = await ModelUsageReader(config, reader).read()
     assert usage.unavailable_sessions == 0
@@ -100,7 +100,8 @@ async def test_schema_retries_bind_all_native_turns_and_use_structured_result(tm
     script.write_text("""
 import json, sys
 from pathlib import Path
-rules = Path(sys.argv[sys.argv.index("--add-dir")+1]) / ".agents/rules/nyanpasu-0000.md"
+assert "--agent" not in sys.argv
+rules = Path(sys.argv[sys.argv.index("--add-dir")+1]) / ".agents/rules/nyanpasu.md"
 assert rules.read_text().endswith("Private instructions")
 assert json.loads(sys.argv[sys.argv.index("--json-schema")+1]) == {"type":"object"}
 assert "--model" not in sys.argv and "--effort" not in sys.argv
@@ -444,12 +445,11 @@ async def test_steer_waits_for_the_latest_acp_reply_and_keeps_one_logical_turn(t
         ]
 
 
-def test_agy_rules_bound_utf8_bytes_escape_includes_and_expire():
+def test_session_agent_is_private_to_launch_and_expires():
     body = "文" * 18_000 + "@[file](path)"
-    with system_rules(body) as flags:
+    with session_agent(body) as flags, session_agent("other") as other:
         folder = Path(flags[1])
-        chunks = [p.read_bytes() for p in sorted((folder / ".agents/rules").glob("*.md"))]
-        assert len(chunks) == 3 and all(len(chunk) <= 24_000 for chunk in chunks)
-        text = "".join(chunk.decode().removeprefix("---\ntrigger: always_on\n---\n") for chunk in chunks)
-        assert "@[" not in text and text.replace("\u200b", "") == body
+        assert flags[3] != other[3]
+        text = (folder / ".agents/agents" / flags[3] / "agent.md").read_text()
+        assert "@[" not in text and text.replace("\u200b", "").endswith(body)
     assert not folder.exists()

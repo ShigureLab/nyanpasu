@@ -100,6 +100,20 @@ async def test_registration_drives_instructions_validation_execution_and_live_vi
 
 
 @pytest.mark.anyio
+async def test_resume_rotates_control_capability_without_rebuilding_instructions(agent):
+    task = record_root(agent, "root", memory=MemoryAccess(("public",)))
+    async with agent.control.turn(task.task_id) as first:
+        assert first.file.is_file()
+        assert "inspect" in action_names(first.prompt)
+    assert not first.file.exists()
+    async with agent.control.turn(task.task_id, initialize=False) as resumed:
+        assert resumed.file != first.file
+        assert resumed.prompt == ""
+        assert resumed.memory_context is None
+        assert await asyncio.to_thread(call_control, resumed.file, {"action": "inspect"}) == []
+
+
+@pytest.mark.anyio
 async def test_root_child_and_memory_visibility_match_call_admission(agent):
     root = record_root(agent, "root", memory=MemoryAccess(("public",)))
     child = agent.store.create_subtask(

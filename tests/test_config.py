@@ -381,7 +381,7 @@ def test_compact_target_rejects_missing_and_ambiguous_fields(value):
     ("name", "driver", "command"),
     [
         ("codex", "codex", ("codex",)),
-        ("review", "claude-code", ("claude", "--permission-prompts", "none", "--system-prompt-snapshot", "off")),
+        ("review", "claude-code", ("claude", "--permission-prompts", "none", "--system-prompt-snapshot", "on")),
         ("google", "agy", ("agy",)),
     ],
 )

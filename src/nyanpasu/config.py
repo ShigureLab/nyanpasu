@@ -15,7 +15,7 @@ from nyanpasu.targets import ExecutionOverride, ExecutionTarget
 DEFAULT_HOME = Path("~/.nyanpasu")
 CONFIG_FILE_NAME = "config.toml"
 CODEX_COMMAND = ("codex",)
-CLAUDE_COMMAND = ("claude", "--permission-prompts", "none", "--system-prompt-snapshot", "off")
+CLAUDE_COMMAND = ("claude", "--permission-prompts", "none", "--system-prompt-snapshot", "on")
 AGY_COMMAND = ("agy",)
 
 

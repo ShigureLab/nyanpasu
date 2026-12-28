@@ -95,11 +95,16 @@ def process(monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_session_resume_and_updated_instructions(configured: NyanpasuConfig, tmp_path: Path, process):
+async def test_session_resume_uses_first_prompt_snapshot(configured: NyanpasuConfig, tmp_path: Path, process):
     backend = ClaudeBackend(configured)
     started = AsyncMock()
     first = await backend.run_turn(
-        execution=_target(backend), cwd=tmp_path, prompt="first", thread_id=None, on_started=started
+        execution=_target(backend),
+        cwd=tmp_path,
+        prompt="first",
+        thread_id=None,
+        on_started=started,
+        developer_instructions="initial role",
     )
     second = await backend.run_turn(
         execution=_target(backend),
@@ -116,8 +121,10 @@ async def test_session_resume_and_updated_instructions(configured: NyanpasuConfi
     assert [message["uuid"] for message in requests] == [first.turn_id, second.turn_id]
     argv = process.call_args.args[0]
     assert argv[argv.index("--resume") + 1] == first.thread_id
-    assert argv[argv.index("--append-system-prompt") + 1] == "updated instructions"
-    assert argv[argv.index("--system-prompt-snapshot") + 1] == "off"
+    assert "--append-system-prompt" not in argv
+    initial = process.call_args_list[0].args[0]
+    assert initial[initial.index("--append-system-prompt") + 1] == "initial role"
+    assert argv[argv.index("--system-prompt-snapshot") + 1] == "on"
     assert argv[argv.index("--permission-prompts") + 1] == "none"
     assert "test-model" in argv and "medium" in argv
     assert "--fallback-model" not in argv
@@ -233,8 +240,12 @@ async def test_auto_review_unavailable_resumes_in_order_with_same_safety_and_per
             argv = invocation.args[0]
             assert argv[argv.index("--permission-mode") + 1] == "auto"
             assert ("--resume" in argv) == (index > 0)
+            assert ("--append-system-prompt" in argv) == (index == 0)
             if index:
                 assert "Check completed actions" in requests[index]["message"]["content"]
+        turns = agent.store.task_turns("review")
+        assert [bool(t["memory_context_json"]) for t in turns] == [True, False, False]
+        assert [bool(t["developer_instructions"]) for t in turns] == [True, False, False]
         first_settings = json.loads(invocations[0].args[0][invocations[0].args[0].index("--settings") + 1])
         assert first_settings == {
             "effortLevel": "xhigh",
@@ -472,7 +483,7 @@ async def test_configured_args_replace_optional_defaults(tmp_path: Path, monkeyp
         assert argv[argv.index("--permission-mode") + 1] == (permission_mode or "auto")
         assert argv[argv.index(session_flag) + 1] == first.thread_id
     argv = process.call_args.args[0]
-    assert argv[argv.index("--append-system-prompt") + 1] == "updated instructions"
+    assert "--append-system-prompt" not in argv
 
 
 @pytest.mark.anyio

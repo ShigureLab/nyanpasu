@@ -11,7 +11,9 @@ agy models
 
 Ordinary tasks use the [Agent Client Protocol server](https://antigravity.google/docs/cli/acp/) over stdio. Nyanpasu opens a session with `session/new` or resumes its exact ID with `session/resume`. Each turn owns a subprocess. The native session survives service restarts. Tasks requiring JSON Schema use [headless mode](https://antigravity.google/docs/cli/headless/) with `--json-schema` and streaming JSON.
 
-For both modes, Nyanpasu supplies the current service instructions, task controls and memory as [always-on rules](https://antigravity.google/docs/rules/) in a temporary `--add-dir` directory. The CLI loads them into its system prompt on startup and resume. They stay out of user messages and the project tree. The CLI’s combined rule budget also covers project rules.
+For ordinary tasks, Nyanpasu starts a new session with a [custom agent](https://antigravity.google/docs/cli/commands/agents/) in a private temporary `--add-dir` directory. That agent contains the role, task controls and initial memory. The CLI retains the agent on resume, so subsequent launches omit the agent file and both flags. This was tested with CLI 1.6.4. Sessions created with the older temporary rules keep their existing history and receive no retroactive agent definition.
+
+One-shot memory jobs use a temporary always-on rule. With CLI 1.6.4, combining `--agent` and `--json-schema` can return success without `structured_output`. Nyanpasu requires the native structured result.
 
 The adapter was tested with CLI 1.5.31 and active input with 1.5.32. While a prompt is running, another `session/prompt` on the same ACP stream releases the earlier RPC with `end_turn`. Nyanpasu waits for the latest reply and groups both native inputs under the same task turn. JSON Schema tasks and permission-denial continuations do not accept updates.
 
