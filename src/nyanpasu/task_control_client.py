@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import sys
 from pathlib import Path
 from typing import Any
 
+CONTROL_FILE_ENV = "NYANPASU_CONTROL_FILE"
 
-def command(control: Path) -> list[str]:
-    return [str(Path(sys.executable).resolve()), "-I", "-S", str(Path(__file__).resolve()), str(control)]
+
+def command() -> list[str]:
+    return [str(Path(sys.executable).resolve()), "-I", "-S", str(Path(__file__).resolve())]
 
 
 def call_control(control: Path, request: dict[str, Any]) -> Any:
@@ -27,8 +30,12 @@ def call_control(control: Path, request: dict[str, Any]) -> Any:
 
 def main() -> None:
     try:
-        raw = sys.stdin.read() if sys.argv[2] == "-" else Path(sys.argv[2]).read_text()
-        print(json.dumps(call_control(Path(sys.argv[1]), json.loads(raw)), ensure_ascii=False))
+        control = os.environ.get(CONTROL_FILE_ENV)
+        if not control:
+            raise ValueError("No active task control")
+        source = sys.argv[1]
+        raw = sys.stdin.read() if source == "-" else Path(source).read_text()
+        print(json.dumps(call_control(Path(control), json.loads(raw)), ensure_ascii=False))
     except (ValueError, OSError) as exc:
         print(str(exc), file=sys.stderr)
         sys.exit(1)

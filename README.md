@@ -93,7 +93,11 @@ The [complete example](examples/config.toml) lists backend options, native homes
 
 Environment overrides use `NYANPASU__SECTION__FIELD`, for example `NYANPASU__TASKS__DEFAULTS__EXECUTION__BACKEND=claude`. Values use TOML syntax; arrays must be TOML arrays, and strings that look like numbers or booleans must be quoted. Child-process environment names keep their spelling, as in `NYANPASU__BACKENDS__CODEX__PROCESS__ENV__GH_PROMPT_DISABLED='"1"'`.
 
-Instruction documents such as `SOUL.md` and `AGENTS.md` remain task-scoped. Plugins attach them to a task; the runtime supplies them to that task's native session. Integration credentials under `integrations.github` serve plugin-side API calls. Agent-side GitHub commands also need credentials in the selected backend's `process.env` or `process.pass_env`.
+Nyanpasu includes its service identity and behavior in the default task instructions. Each CLI discovers project rules and skills in its own environment. Repository rules come from the task workspace and can change with the checked-out revision. See [Claude Code](DEPENDENCIES/claude-code.md) for its project file selection.
+
+When upgrading, remove `instruction_docs` from plugin and repository settings. Nyanpasu no longer reads those files. Keep trusted service policy in the plugin's `developer_instructions` and project conventions in the CLI's native files. Existing conversations keep their history.
+
+Integration credentials under `integrations.github` serve plugin-side API calls. Agent-side GitHub commands also need credentials in the selected backend's `process.env` or `process.pass_env`.
 
 ## Runtime configuration
 
@@ -263,7 +267,7 @@ The scheduler records transitions in the same SQLite transaction as each status 
 
 The session list shows root sessions by default; enable **Show subtask sessions** to include children. Each session has **Conversation**, **Prompts**, **Session details**, **Profile**, and **Sub tasks** tabs. Switching tabs preserves reading position, search input, and expanded task groups; the selected tab can be bookmarked. Subtask cards use consistent colors for independent design, module review, and test audit, with text labels and separate status indicators. They include nested children, waiting relationships, result summaries, and downloadable evidence. Open a child conversation and use **Back to parent session** to return to your reading position.
 
-**Prompts** shows recorded system and developer instructions, their byte counts, full text, and links into the conversation. Codex instructions come directly from its native rollout; Nyanpasu does not copy them into its database. Antigravity accepts a single user message, so Nyanpasu marks the task instructions at the start of each request and displays them separately using the native transcript. For Claude Code, Nyanpasu records the instructions it actually adds for each new turn in the existing task-turn metadata. These injections include configured documents, task-control instructions, and automatic memory, but exclude the CLI's built-in system prompt. Earlier turns without a receipt are not reconstructed from current configuration. Instructions share the transcript's search, content downloads, export, and credential redaction.
+**Prompts** shows recorded system and developer instructions, their byte counts, full text, and links into the conversation. Codex instructions come directly from its native rollout; Nyanpasu does not copy them into its database. For Antigravity and Claude Code, Nyanpasu records the effective service and plugin instructions, task controls and recalled memory. The timeline shows the first system block and subsequent changes. Each new CLI process loads one current copy outside the user message. The CLI's own system prompt is excluded. Earlier turns without a receipt are not reconstructed from current configuration. Instructions share the transcript's search, content downloads, export, and credential redaction.
 
 **Runtime** opens on **Usage**. It shows calls, tokens and estimated API costs for Nyanpasu tasks only. An asterisk marks a partial estimate. The call counts below the estimate show exactly how many calls could be priced. See [Antigravity pricing](DEPENDENCIES/agy.md#estimated-cost) for how compaction is counted.
 
@@ -358,13 +362,6 @@ AgentTask(
     execution_override=ExecutionOverride(backend="codex", reasoning="high"),
     prompt="Review or handle this event.",
     developer_instructions="Continue this object's task across turns and follow the configured publication policy.",
-    instruction_docs=[
-        InstructionDocument(
-            name="AGENTS.md",
-            source="/path/to/repo/AGENTS.md",
-            content="Follow this repository's local conventions.",
-        ),
-    ],
     workspace=WorkspaceRef(
         key="owner/repo",
         local_path=Path("/path/to/repo"),
@@ -379,7 +376,7 @@ AgentTask(
 
 Core executes the task and calls post-process hooks registered for `metadata["plugin_id"]`.
 
-`developer_instructions` and configured `instruction_docs` form the session instructions, applied when creating or resuming a session alongside the agent's built-in instructions. `prompt` is the current turn's user message. Keep changing facts and requests there, and use skills or reference documents for detailed tool workflows. The Dashboard renders the native turn input without prepending session instructions.
+Nyanpasu combines the built-in service instructions with the plugin's `developer_instructions`. Use `prompt` for the current request and changing facts. The backend handles native project files and skills. The Dashboard’s **Prompts** tab shows how each backend records task instructions.
 
 Plugins that need current external state before execution can register `runtime.add_task_preparer(self.id, self.prepare_task)`. The async preparer receives `(task, coalesced_tasks, context)` after the context lease is acquired, and returns a task with the current workspace, instructions, and message. Keep the task ID and context key unchanged; return an ignored task when the work is no longer applicable.
 
@@ -391,7 +388,7 @@ By default, the task uses `workspace_policy = "context"`: Nyanpasu resets the co
 
 ### Managed subtasks and independent review
 
-An agent can create, inspect, await, cancel and complete owned subtasks using the per-turn control command. Closing a context stops and reclaims its descendants. Frozen evidence remains available from task details in the Dashboard.
+An agent can create, inspect, await, cancel and complete owned subtasks using the task control command. The command stays the same across turns. Each backend process receives a private `NYANPASU_CONTROL_FILE` path that expires when its turn ends. Allow the CLI’s shell to inherit this variable. Closing a context stops and reclaims its descendants. Frozen evidence remains available from task details in the Dashboard.
 
 Each service instance applies two limits across all backends.
 
@@ -404,7 +401,7 @@ Use `followup` with a finished direct child's `task_id`, a new `request_key` and
 
 `create` returns immediately; the parent can continue independent work. `await` registers a wait with `mode: "any"` or `"all"` (default), then the parent must end its turn. `any` delivers terminal children and leaves the others running. Child `complete` freezes evidence; ending the child turn makes the task terminal. Failures and cancellations are delivered with their status, never as successful checks. At parent turn end the runtime also catches unconsumed direct children, including those already finished. Delivery is acknowledged atomically with a successful parent turn; an interrupted receiving turn gets the evidence again after restart. This is at-least-once delivery, so verify completed actions before repeating side effects.
 
-Task actions are registered as `ToolSpec` definitions containing their description, Pydantic input model, handler and availability predicate. The runtime generates per-turn instructions from these definitions and checks the same predicate before validating and executing a request. `complete` is available only to children; memory actions require enabled memory and authorized read domains. Plugins register their tools through `runtime.add_task_control_tools(plugin_id, tools)`, and only tasks belonging to that plugin receive them. The reviewer exposes its scope, publication verification and CI refresh tools only to roots. Descendant ownership and memory source authorization are checked during execution.
+Task actions are registered as `ToolSpec` definitions containing their description, Pydantic input model, handler and availability predicate. The runtime lists available actions from these definitions and checks the same predicate before validating and executing a request. `complete` is available only to children; memory actions require enabled memory and authorized read domains. Plugins register their tools through `runtime.add_task_control_tools(plugin_id, tools)`, and only tasks belonging to that plugin receive them. The reviewer exposes its scope, publication verification and CI refresh tools only to roots. Descendant ownership and memory source authorization are checked during execution.
 
 The reviewer can read the pinned Git changed-file inventory with `review-inventory`. Managed code-review children receive a unique list of changed paths bounded by the parent assignment and pinned Git range. Children can read related files as context.
 

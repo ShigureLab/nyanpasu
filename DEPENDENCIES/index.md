@@ -37,7 +37,7 @@ Skills contain instructions; their command-line tools are separate installations
 | [gh-stack skill](gh-stack.md)                                                | Optional for authoring stacks             | `gh stack`                                |
 | [Project-specific skills and MCP integrations](agent-integrations.md)        | Optional                                  | Depends on the project or integration     |
 
-Reviewer roles, output rules, and the dashboard profile ship with [nyanpasu-github-reviewer](../packages/nyanpasu-github-reviewer/README.md). `SOUL.md`, `AGENTS.md`, and other configured `instruction_docs` are policy documents, not additional skill packages.
+Reviewer roles, output rules, and the dashboard profile ship with [nyanpasu-github-reviewer](../packages/nyanpasu-github-reviewer/README.md). Nyanpasu supplies the service identity. Each CLI discovers project rules in the task workspace.
 
 ## Dashboard and development
 

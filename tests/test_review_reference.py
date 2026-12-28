@@ -71,7 +71,7 @@ async def test_independent_child_uses_common_base_without_author_history(tmp_pat
     class Backend(FakeCodex):
         async def run_turn(self, **kwargs):
             result = await super().run_turn(**kwargs)
-            if kwargs["developer_instructions"].startswith("parent private history"):
+            if kwargs["prompt"].startswith("parent"):
                 parent_started.set()
                 await release_parent.wait()
                 return result

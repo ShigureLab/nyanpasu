@@ -48,12 +48,12 @@ def auto_review_failure(event: dict) -> str | None:
 class ClaudeBackend:
     """One print-mode process per turn; Claude owns persistence and resume."""
 
-    def __init__(self, config: NyanpasuConfig, name: str = "claude"):
+    def __init__(self, config: NyanpasuConfig, name: str = "claude", *, control_file: Path | None = None):
         configured = config.backends[name]
         if not isinstance(configured, ClaudeBackendConfig):
             raise ValueError(f"backend {name} is not a Claude Code backend")
         self.config = configured
-        env = process_env(configured.process, cwd=config.state_dir, backend="claude-code")
+        env = process_env(configured.process, cwd=config.state_dir, backend="claude-code", control_file=control_file)
         env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
         self.env = MappingProxyType(env)
         self._runner = JsonProcessRunner()

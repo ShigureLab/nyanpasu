@@ -13,10 +13,8 @@ from nyanpasu_github.agent_tasks import (
     parse_pull_request_task_outcome,
 )
 from nyanpasu_github.gh import GitHubSignatureError, verify_webhook_signature
-from nyanpasu_github.instructions import instruction_documents_for_repo
 from nyanpasu_github.models import (
     GitHubRepoSettings,
-    InstructionDocumentSettings,
     PullRequestRef,
     github_integration_from_config,
 )
@@ -37,28 +35,6 @@ def test_verify_webhook_signature() -> None:
 
     with pytest.raises(GitHubSignatureError):
         verify_webhook_signature(body, "sha256=bad", secret)
-
-
-def test_instruction_documents_for_repo(tmp_path: Path) -> None:
-    local = tmp_path / "repo"
-    plugin_doc = tmp_path / "SOUL.md"
-    repo_doc = tmp_path / "AGENTS.md"
-    plugin_doc.write_text("plugin\n", encoding="utf-8")
-    repo_doc.write_text("repo\n", encoding="utf-8")
-
-    docs = instruction_documents_for_repo(
-        repo="ExampleOrg/ExampleRepo",
-        plugin_instruction_docs=(InstructionDocumentSettings(name="SOUL.md", path=plugin_doc),),
-        repo_settings={
-            "ExampleOrg/ExampleRepo": GitHubRepoSettings(
-                local_path=local,
-                instruction_docs=(InstructionDocumentSettings(name="AGENTS.md", path=repo_doc),),
-            )
-        },
-    )
-
-    assert [doc.name for doc in docs] == ["SOUL.md", "AGENTS.md"]
-    assert [doc.content for doc in docs] == ["plugin\n", "repo\n"]
 
 
 def test_workspace_refs(tmp_path: Path) -> None:
@@ -140,10 +116,8 @@ def test_github_integration_command_failure_hides_output(tmp_path: Path, monkeyp
     assert "private-secret" not in str(error.value)
 
 
-def test_configured_branch_context_builds_workspace_and_docs(tmp_path: Path, monkeypatch) -> None:
+def test_configured_branch_context_builds_workspace(tmp_path: Path, monkeypatch) -> None:
     agent_tasks_module = __import__("nyanpasu_github.agent_tasks", fromlist=["resolve_branch_sha"])
-    doc = tmp_path / "AGENTS.md"
-    doc.write_text("repo instructions\n", encoding="utf-8")
     seen_env: list[dict[str, str] | None] = []
 
     def resolve(*args, **kwargs):
@@ -163,7 +137,6 @@ def test_configured_branch_context_builds_workspace_and_docs(tmp_path: Path, mon
                 local_path=tmp_path / "repo",
                 github_remote="git@example.com:owner/repo.git",
                 base_branches=("main",),
-                instruction_docs=(InstructionDocumentSettings(name="AGENTS.md", path=doc),),
             )
         },
         github=github_integration_from_config({"token_env": "NYANPASU_TEST_GH_TOKEN"}),
@@ -173,7 +146,6 @@ def test_configured_branch_context_builds_workspace_and_docs(tmp_path: Path, mon
     assert context.revision == "base-sha"
     assert context.workspace.ref == "refs/heads/main"
     assert context.workspace.revision == "base-sha"
-    assert context.instruction_docs[0].content == "repo instructions\n"
     assert seen_env == [{"GH_TOKEN": "token", "GITHUB_TOKEN": "token"}]
 
 

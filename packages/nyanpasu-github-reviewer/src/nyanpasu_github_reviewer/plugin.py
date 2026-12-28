@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, Annotated, Any
 from fastapi import APIRouter, Header, HTTPException, Request
 from loguru import logger
 from nyanpasu_github.gh import GitHubCommandError, GitHubSignatureError, gh_json, run_gh, verify_webhook_signature
-from nyanpasu_github.instructions import instruction_documents_for_repo
 from nyanpasu_github.models import GitHubIntegrationConfig, github_integration_from_config
 from nyanpasu_github.workspace import pull_request_workspace_ref
 from nyanpasu_memory.consolidation import MemoryPolicy
@@ -908,11 +907,6 @@ class GitHubReviewerPlugin:
                 update={
                     "workspace": workspace,
                     "developer_instructions": build_ci_followup_instructions(self.config, pr) + footer,
-                    "instruction_docs": instruction_documents_for_repo(
-                        repo=pr.repo,
-                        plugin_instruction_docs=self.config.instruction_docs,
-                        repo_settings=self.config.repos,
-                    ),
                     "steer_key": None,
                     "prompt": CI_NOTICE,
                     "metadata": metadata,
@@ -968,11 +962,6 @@ class GitHubReviewerPlugin:
                 "workspace": workspace,
                 "steer_key": _review_steer_key(pr),
                 "developer_instructions": build_review_instructions(self.config, pr),
-                "instruction_docs": instruction_documents_for_repo(
-                    repo=pr.repo,
-                    plugin_instruction_docs=self.config.instruction_docs,
-                    repo_settings=self.config.repos,
-                ),
                 "prompt": prompt,
                 "metadata": metadata,
             }

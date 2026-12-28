@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from nyanpasu_memory.store import MemoryAccess
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from nyanpasu.config import EnvCommand
 from nyanpasu.environment import resolve_env_value
@@ -73,31 +73,10 @@ class GitHubIntegrationConfig(GitHubModel):
         return ("Use ambient `gh auth` for GitHub CLI writes. If authentication is missing, stop and report it.",)
 
 
-class InstructionDocumentSettings(GitHubModel):
-    name: str | None = None
-    path: Path | None = None
-    content: str | None = None
-    required: bool = True
-
-    @field_validator("path", mode="before")
-    @classmethod
-    def _path(cls, value: Any) -> Path | None:
-        if value is None or value == "":
-            return None
-        return Path(value).expanduser().resolve()
-
-    @model_validator(mode="after")
-    def _source_required(self) -> InstructionDocumentSettings:
-        if self.path is None and not self.content:
-            raise ValueError("instruction document requires either path or content")
-        return self
-
-
 class GitHubRepoSettings(GitHubModel):
     local_path: Path
     github_remote: str | None = None
     base_branches: tuple[str, ...] = ()
-    instruction_docs: tuple[InstructionDocumentSettings, ...] = ()
     memory: MemoryAccess | None = None
 
     def memory_access(self, repo: str) -> MemoryAccess:

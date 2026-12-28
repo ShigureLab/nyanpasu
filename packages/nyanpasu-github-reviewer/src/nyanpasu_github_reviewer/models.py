@@ -7,7 +7,6 @@ from typing import Any
 from nyanpasu_github.models import (
     GitHubRepoConfig as RepoConfig,
     GitHubRepoSettings as RepoSettings,
-    InstructionDocumentSettings,
     PullRequestRef,
     as_str_tuple,
     repo_configs_from_settings,
@@ -131,7 +130,6 @@ class GitHubReviewerConfig(BaseModel):
     webhook_secret: str | None = None
     gh_llm_bin: str = "gh-llm"
     agent_name: str = "Nyanpasu"
-    instruction_docs: tuple[InstructionDocumentSettings, ...] = ()
     review_language: str = "Chinese"
     auto_collapse_author_logins: tuple[str, ...] = ()
     poll_enabled: bool = True

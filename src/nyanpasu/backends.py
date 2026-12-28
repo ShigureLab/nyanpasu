@@ -14,6 +14,8 @@ from nyanpasu.transcript.claude import ClaudeHistorySource
 from nyanpasu.transcript.codex import CodexHistorySource
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from nyanpasu.config import NyanpasuConfig
     from nyanpasu.execution import ExecutionBackend
     from nyanpasu.transcript.history import SessionSource
@@ -37,16 +39,16 @@ class Backends:
         self._latest: dict[str, dict] = {}
         self._resources = ProcessResources()
 
-    def _create(self, name: str) -> Backend:
+    def _create(self, name: str, control_file: Path | None = None) -> Backend:
         configured = self.config.backends[name]
         if configured.driver == "codex":
-            codex = CodexAppServerBackend(self.config, name)
+            codex = CodexAppServerBackend(self.config, name, control_file=control_file)
             native_home = codex.native_home
             return Backend(codex, CodexHistorySource(codex, native_home=native_home, root=native_home))
         if configured.driver == "claude-code":
-            claude = ClaudeBackend(self.config, name)
+            claude = ClaudeBackend(self.config, name, control_file=control_file)
             return Backend(claude, ClaudeHistorySource(claude.env))
-        agy = AgyBackend(self.config, name)
+        agy = AgyBackend(self.config, name, control_file=control_file)
         return Backend(agy, AgyHistorySource(agy.env))
 
     def get(self, name: str) -> Backend:
@@ -66,11 +68,11 @@ class Backends:
                 yield backend
 
     @asynccontextmanager
-    async def turn(self, name: str):
+    async def turn(self, name: str, *, control_file: Path | None = None):
         if name in self._provided:
             yield self.get(name).execution
             return
-        async with self._observe(name, self._create(name), activity="turn") as backend:
+        async with self._observe(name, self._create(name, control_file), activity="turn") as backend:
             yield backend.execution
 
     @asynccontextmanager

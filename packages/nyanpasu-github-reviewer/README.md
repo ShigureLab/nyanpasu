@@ -33,22 +33,13 @@ poll_max_events_per_cycle = 0
 dry_run = false
 post_reviews = true
 
-[[plugins.settings.github_reviewer.instruction_docs]]
-name = "SOUL.md"
-path = "/path/to/SOUL.md"
-
 [plugins.settings.github_reviewer.repos."owner/repo"]
 local_path = "/path/to/repo"
 github_remote = "https://github.com/owner/repo.git"
 base_branches = ["main"]
-
-[[plugins.settings.github_reviewer.repos."owner/repo".instruction_docs]]
-name = "AGENTS.md"
-path = "/path/to/repo/AGENTS.md"
-required = false
 ```
 
-`instruction_docs` are resolved when the review is prepared for execution. Plugin-level documents apply to every reviewer task; repo-level documents apply to that repo. They join the session's developer instructions rather than being appended to every user message. Configure these as trusted policy documents; PR content and comments remain external task material.
+The reviewer includes its role and publication rules by default. The selected CLI discovers project conventions in the review workspace. Keep trusted reviewer policy separate from files that a PR can change.
 
 Route reviews with `tasks.kinds."github_reviewer.review".execution` and configure the named backend under `backends.<name>`; see [runtime configuration](../../README.md#runtime-configuration). Install the reviewer skills for every selected CLI through its [native session home](../../README.md#native-session-homes). Agent credentials belong under `backends.<name>.process.env` or `process.pass_env`. Newly admitted reviews use the current routing; queued or interrupted reviews retain their admitted target. Previous sessions remain available in history.
 
@@ -97,7 +88,7 @@ Child roles are supplied by the plugin. Omit `developer_instructions` in reviewe
 | `independent-design`                                              | `inputs.review_files` for assignment; `reason`, sourced `requirements`, and optional `constraints`, `non_goals`, `unknowns` | Base snapshot and structured design inputs only; the required caller `prompt`, author paths and head metadata are not forwarded |
 | `ci-analysis`                                                     | A focused `prompt`; `inputs.fingerprint` from `ci-refresh`                                                                  | The prompt and the service-refreshed, frozen CI snapshot                                                                        |
 
-Other investigator/test-audit `inputs` are rejected rather than silently stored; put contract sources, evidence and constraints in the prompt. The service keeps scope and reference manifests as task metadata and renders only the fields each role should see. Role instructions do not inherit the parent review's conversation or configured instruction documents; include the applicable contracts as task input without transferring implementation hints to an independent designer.
+Other investigator/test-audit `inputs` are rejected rather than silently stored; put contract sources, evidence and constraints in the prompt. The service keeps scope and reference manifests as task metadata and renders only the fields each role should see. Child roles start with their own conversation. Include applicable contracts as task input without transferring implementation hints to an independent designer.
 
 For broader changes the parent can ask separate investigators about redundancy, repository conventions or [design alternatives](src/nyanpasu_github_reviewer/instructions/design-comparison.md). The [example configuration](../../examples/config.toml) routes `github_reviewer.redundancy-review`, `github_reviewer.convention-review` and `test-audit` to Codex `gpt-6-luna/high`, independently of the parent and independent designer. The parent reconciles their evidence. Approval depends on coverage. Simplification suggestions are optional.
 

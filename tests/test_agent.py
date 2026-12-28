@@ -22,7 +22,7 @@ from nyanpasu.config import (
     TaskPolicy,
     TasksConfig,
 )
-from nyanpasu.models import AgentContext, AgentTask, InstructionDocument, RunResult, TaskAction, WorkspaceRef
+from nyanpasu.models import DEFAULT_INSTRUCTIONS, AgentContext, AgentTask, RunResult, TaskAction, WorkspaceRef
 from nyanpasu.store import StateStore
 from nyanpasu.targets import ExecutionOverride, ExecutionTarget
 from nyanpasu.transcript.codex import CodexHistorySource
@@ -723,7 +723,7 @@ async def test_restart_preserves_admitted_execution_and_session_workspace(
     await second.shutdown()
 
     assert [thread for _, thread in resumed_backend.calls] == ["thread-1", session_id]
-    assert resumed_backend.instructions[0].split("\nNyanpasu task control")[0] == "Keep the original role."
+    assert resumed_backend.instructions[0].split("\nNyanpasu task control")[0] == request.role_instructions
     assert "Continue from the saved conversation" in resumed_backend.prompts[0]
     assert resumed_backend.executions == [admitted_execution, admitted_execution]
     assert "Continue from the saved conversation" not in resumed_backend.prompts[1]
@@ -911,38 +911,34 @@ async def test_restart_keeps_prepared_request_and_does_not_run_coalesced_childre
 
 
 @pytest.mark.anyio
-async def test_agent_binds_instruction_documents_on_each_resumed_turn(tmp_path: Path) -> None:
+async def test_agent_combines_default_and_task_instructions_on_resume(tmp_path: Path) -> None:
     config = _config(tmp_path)
     store = StateStore(config.db_path)
     codex = FakeCodex()
     agent = AgentService(
         config, store=store, worktrees=FakeWorktrees(tmp_path / "worktrees"), backends=fake_backends(config, codex)
     )
-    task = _task("task-1").model_copy(
-        update={
-            "developer_instructions": "Persistent role.",
-            "instruction_docs": (
-                InstructionDocument(name="SOUL.md", source=str(tmp_path / "SOUL.md"), content="Stay precise."),
-                InstructionDocument(name="AGENTS.md", content="Use project-local conventions."),
-            ),
-        }
-    )
+    task = _task("task-1").model_copy(update={"developer_instructions": "Persistent role."})
 
     await agent.run_now(task)
 
     await agent.run_now(task.model_copy(update={"task_id": "task-2", "dedupe_key": "task-2"}))
 
-    assert (
-        codex.instructions[0].split("\nNyanpasu task control")[0]
-        == codex.instructions[1].split("\nNyanpasu task control")[0]
-    )
-    assert "Persistent role." in codex.instructions[0]
-    assert f"--- SOUL.md ({tmp_path / 'SOUL.md'}) ---" in codex.instructions[0]
-    assert "Stay precise." in codex.instructions[0]
-    assert "--- AGENTS.md ---" in codex.instructions[0]
-    assert all("Stay precise." not in prompt for prompt in codex.prompts)
+    assert codex.instructions[0] == codex.instructions[1]
+    assert codex.instructions[0].count("Nyanpasu task control") == 1
+    assert codex.instructions[0].startswith(f"{DEFAULT_INSTRUCTIONS}\n\nPersistent role.")
+    assert all(text.count(DEFAULT_INSTRUCTIONS) == 1 for text in codex.instructions)
+    assert all(DEFAULT_INSTRUCTIONS not in prompt and "Persistent role." not in prompt for prompt in codex.prompts)
     assert all("yield_time_ms=20000" in instructions for instructions in codex.instructions)
     assert codex.calls[1][1] == "thread-1"
+
+
+def test_legacy_task_uses_builtin_defaults_without_replaying_stored_documents() -> None:
+    payload = _task("legacy").model_dump()
+    payload["instruction_docs"] = [{"name": "AGENTS.md", "content": "Old project rules."}]
+    restored = AgentTask.model_validate(payload)
+    assert restored.role_instructions == DEFAULT_INSTRUCTIONS
+    assert "instruction_docs" not in restored.model_dump()
 
 
 def _merge_task(task_id: str) -> AgentTask:
@@ -1146,17 +1142,12 @@ async def test_capture_only_claude_instructions_matches_the_actual_backend_call(
         worktrees=FakeWorktrees(tmp_path / "worktrees"),
         backends=fake_backends(config, execution, backend),
     )
-    task = _task("captured").model_copy(
-        update={
-            "developer_instructions": "Review the required behavior.",
-            "instruction_docs": (InstructionDocument(name="AGENTS.md", content="Keep the project rules."),),
-        }
-    )
+    task = _task("captured").model_copy(update={"developer_instructions": "Review the required behavior."})
     await agent.run_now(task)
     captured = store.task_turns(task.task_id)[0]["developer_instructions"]
     if backend == "claude":
         assert captured == execution.instructions[0]
-        assert "Keep the project rules." in captured
+        assert captured.startswith(task.role_instructions)
         assert "Nyanpasu task control" in captured
         assert "yield_time_ms=20000" not in captured
     else:

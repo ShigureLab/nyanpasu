@@ -175,10 +175,10 @@ class TaskControl:
         control.write_text(json.dumps({"socket": str(self.path), "token": token, "timeouts": timeouts}))
         control.chmod(0o600)
         try:
-            command = shlex.join(client_command(control))
+            command = shlex.join(client_command())
             memory_context = await self.agent.memory_plugin.context(task)
             prompt = (
-                f"\nNyanpasu task control (private, this turn only). Only the root publishes externally.\n"
+                f"\nNyanpasu task control (private). Only the root publishes externally.\n"
                 f"Pipe a JSON request to: {command} -\n"
                 'Send {"action":"name","input":{...}}; omit empty input. '
                 'For usage and schema send {"action":"help","input":{"name":"action name"}}.\n'

@@ -3,14 +3,12 @@ from __future__ import annotations
 import re
 from typing import Any, Literal
 
-from nyanpasu.models import AgentTask, InstructionDocument, TaskAction, WorkspaceRef
+from nyanpasu.models import AgentTask, TaskAction, WorkspaceRef
 from nyanpasu_github.gh import resolve_branch_sha
-from nyanpasu_github.instructions import instruction_documents_for_repo
 from nyanpasu_github.models import (
     GitHubIntegrationConfig,
     GitHubModel,
     GitHubRepoSettings,
-    InstructionDocumentSettings,
 )
 from nyanpasu_github.pulls import pull_request_number_from_url
 from nyanpasu_github.workspace import branch_workspace_ref
@@ -28,7 +26,6 @@ class GitHubBranchTaskContext(GitHubModel):
     base_branch: str
     revision: str
     workspace: WorkspaceRef
-    instruction_docs: tuple[InstructionDocument, ...] = ()
 
 
 class PullRequestTaskOutcome(GitHubModel):
@@ -45,7 +42,6 @@ def configured_branch_context(
     requested_base_branch: str | None,
     default_base_branch: str,
     repos: dict[str, GitHubRepoSettings],
-    plugin_instruction_docs: tuple[InstructionDocumentSettings, ...] = (),
     github: GitHubIntegrationConfig | None = None,
 ) -> GitHubBranchTaskContext:
     settings = repos.get(repo)
@@ -65,11 +61,6 @@ def configured_branch_context(
             settings=settings,
             branch=base_branch,
             revision=revision,
-        ),
-        instruction_docs=instruction_documents_for_repo(
-            repo=repo,
-            plugin_instruction_docs=plugin_instruction_docs,
-            repo_settings=repos,
         ),
     )
 
@@ -94,7 +85,6 @@ def branch_agent_task(
         memory=branch_context.settings.memory_access(branch_context.repo),
         developer_instructions=developer_instructions,
         workspace=branch_context.workspace,
-        instruction_docs=branch_context.instruction_docs,
         dedupe_key=dedupe_key,
         metadata=metadata,
     )

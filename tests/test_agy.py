@@ -9,10 +9,10 @@ from unittest.mock import AsyncMock, Mock, call
 import pytest
 
 from nyanpasu.agent import AgentService
-from nyanpasu.agy import AgyBackend, AgyClient
+from nyanpasu.agy import AgyBackend, AgyClient, system_rules
 from nyanpasu.backends import Backends
 from nyanpasu.config import NyanpasuConfig
-from nyanpasu.models import AgentTask, TaskAction
+from nyanpasu.models import DEFAULT_INSTRUCTIONS, AgentTask, TaskAction
 from nyanpasu.targets import ExecutionOverride
 from nyanpasu.transcript.agy import AgyHistorySource
 from nyanpasu.transcript.queries import TranscriptReader
@@ -83,7 +83,7 @@ async def test_named_backend_runs_and_resumes_native_conversation_after_restart(
     assert [e.task_id for e in snapshot.entries] == ["task0"] * 3 + ["task1"] * 3
     assert [e.kind for e in snapshot.entries] == ["instructions", "input", "message"] * 2
     for n in range(2):
-        assert snapshot.entries[3 * n].blocks[0].preview.startswith(f"role {n}")
+        assert snapshot.entries[3 * n].blocks[0].preview.startswith(f"{DEFAULT_INSTRUCTIONS}\n\nrole {n}")
         assert snapshot.entries[3 * n + 1].blocks[0].preview == f"work\n第 {n} 轮"
 
     usage = await ModelUsageReader(config, reader).read()
@@ -99,6 +99,9 @@ async def test_schema_retries_bind_all_native_turns_and_use_structured_result(tm
     script = tmp_path / "fake.py"
     script.write_text("""
 import json, sys
+from pathlib import Path
+rules = Path(sys.argv[sys.argv.index("--add-dir")+1]) / ".agents/rules/nyanpasu-0000.md"
+assert rules.read_text().endswith("Private instructions")
 assert json.loads(sys.argv[sys.argv.index("--json-schema")+1]) == {"type":"object"}
 assert "--model" not in sys.argv and "--effort" not in sys.argv
 assert json.loads(sys.stdin.read()) == {"event":"user","message":{"content":"hello"}}
@@ -120,6 +123,7 @@ print(json.dumps({"event":"result","result":{"conversation_id":session,"status":
         result = await backend.run_turn(
             cwd=tmp_path,
             prompt="hello",
+            developer_instructions="Private instructions",
             thread_id=None,
             execution=config.resolve_execution(),
             on_started=started,
@@ -438,3 +442,14 @@ async def test_steer_waits_for_the_latest_acp_reply_and_keeps_one_logical_turn(t
             "initial\n\nduring preparation",
             "follow up",
         ]
+
+
+def test_agy_rules_bound_utf8_bytes_escape_includes_and_expire():
+    body = "文" * 18_000 + "@[file](path)"
+    with system_rules(body) as flags:
+        folder = Path(flags[1])
+        chunks = [p.read_bytes() for p in sorted((folder / ".agents/rules").glob("*.md"))]
+        assert len(chunks) == 3 and all(len(chunk) <= 24_000 for chunk in chunks)
+        text = "".join(chunk.decode().removeprefix("---\ntrigger: always_on\n---\n") for chunk in chunks)
+        assert "@[" not in text and text.replace("\u200b", "") == body
+    assert not folder.exists()

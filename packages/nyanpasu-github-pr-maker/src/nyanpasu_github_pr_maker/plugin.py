@@ -12,7 +12,6 @@ from nyanpasu_github.agent_tasks import (
     configured_branch_context,
     parse_pull_request_task_outcome,
 )
-from nyanpasu_github.instructions import instruction_documents_for_repo
 from nyanpasu_github.models import GitHubIntegrationConfig, github_integration_from_config
 from nyanpasu_github.pulls import fetch_pull_request_view
 from nyanpasu_github.workspace import branch_workspace_ref
@@ -116,7 +115,6 @@ class GitHubPrMakerPlugin:
                 requested_base_branch=request.base_branch,
                 default_base_branch=self.config.default_base_branch,
                 repos=self.config.repos,
-                plugin_instruction_docs=self.config.instruction_docs,
                 github=self.github,
             )
         except GitHubRepoConfigError as exc:
@@ -207,11 +205,6 @@ class GitHubPrMakerPlugin:
                 ),
                 "developer_instructions": build_pr_maker_instructions(
                     self.config, dry_run=publish.dry_run, auth_instructions=self.github.agent_auth_instructions()
-                ),
-                "instruction_docs": instruction_documents_for_repo(
-                    repo=publish.repo,
-                    plugin_instruction_docs=self.config.instruction_docs,
-                    repo_settings=self.config.repos,
                 ),
                 "metadata": {
                     **task.metadata,

@@ -75,3 +75,28 @@ async def test_runtime_includes_concurrent_turns_and_history_and_clears_closed_p
     assert idle["pids"] == []
     assert idle["resources"]["instances"] == []
     assert idle["resources"]["rss_bytes"] == 0
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("driver", ["codex", "claude-code", "agy"])
+async def test_control_file_is_private_to_each_turn(tmp_path, driver, monkeypatch):
+    key = "NYANPASU_CONTROL_FILE"
+    monkeypatch.setenv(key, "stale")
+    config = NyanpasuConfig(
+        state_dir=tmp_path,
+        backends={"codex": {"driver": "codex"}, "agent": {"driver": driver, "process": {"pass_env": [key]}}},
+    )
+    backends = Backends(config)
+
+    def env(backend):
+        return backend._env if isinstance(backend, CodexAppServerBackend) else backend.env
+
+    async with (
+        backends.turn("agent", control_file=tmp_path / "first") as first,
+        backends.turn("agent", control_file=tmp_path / "second") as second,
+        backends.turn("agent") as background,
+    ):
+        assert env(first)[key] == str(tmp_path / "first")
+        assert env(second)[key] == str(tmp_path / "second")
+        assert key not in env(background)
+        assert key not in env(backends.get("agent").execution)

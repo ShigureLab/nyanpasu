@@ -15,6 +15,8 @@ claude
 
 Nyanpasu requires a CLI compatible with its stream output, session resume, and configured permission mode. The default is `permission_mode = "auto"`, which also needs account/model support. See the [configuration example](../examples/config.toml) for default CLI arguments and [runtime configuration](../README.md#runtime-configuration) for fallback settings.
 
+Claude Code [discovers project instructions](https://code.claude.com/docs/en/memory#agentsmd) according to its version and settings. Direct `AGENTS.md` support requires v2.1.277 or later. By default, a project `CLAUDE.md` or `CLAUDE.local.md` in the working directory or an ancestor takes precedence. On older versions, use `CLAUDE.md` with an `@AGENTS.md` import.
+
 Install the [reviewer skills](index.md#agent-skills) for Claude and configure credentials through `backends.claude.process.env` or `backends.claude.process.pass_env`. Set `backends.claude.process.command` for a custom executable. Preserve its configuration and native session history across restarts.
 
 Configure the required skills through [native session homes](../README.md#native-session-homes) and the native CLI’s discovery settings. Verify discovery as the service account with the backend’s configured environment.

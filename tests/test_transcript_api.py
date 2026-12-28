@@ -60,6 +60,11 @@ async def test_claude_prompt_api_uses_captured_instructions_and_marks_missing_hi
         state.bind_task_execution(
             task.task_id, SESSION, "next-input", "claude", developer_instructions="Later configuration"
         )
+        data.append({**data[-1], "uuid": "same-system-prompt", "parentUuid": "next-input"})
+        write_session(home, data)
+        state.bind_task_execution(
+            task.task_id, SESSION, "same-system-prompt", "claude", developer_instructions=captured
+        )
         prompts = (await client.get(base + "/prompts")).json()
         assert len(prompts) == 1
         assert prompts[0]["source"]["origin"] == "nyanpasu"

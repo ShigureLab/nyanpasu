@@ -121,8 +121,9 @@ class TranscriptReader:
                 recorded_at=iso_time(row["started_at"]),
                 origin="nyanpasu",
             )
-            for row in turns
+            for index, row in enumerate(turns)
             if row["developer_instructions"]
+            and (index == 0 or row["developer_instructions"] != turns[index - 1]["developer_instructions"])
         }
         return await read_snapshot(
             self.sources(tasks[0]["session_backend"]), tasks[0]["session_thread_id"], task_by_turn, instructions

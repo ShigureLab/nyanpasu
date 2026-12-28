@@ -39,7 +39,7 @@ base_branches = ["main"]
 
 PR creation itself is agent-driven: the selected backend runs `git` and `gh` inside the worktree. If you use `token_env`, expose the same variable to Codex with `backends.codex.process.pass_env`. Authentication guidance in session instructions names the configured variable without including its token value. `git_author_*` is optional guidance for commits created by the agent.
 
-The persistent role is defined in [pr-maker.md](src/nyanpasu_github_pr_maker/instructions/pr-maker.md). It joins authentication guidance, `extra_prompt`, and configured instruction documents in the session's developer instructions. The turn's user message contains the concrete task or current PR update; it does not repeat the role or tool workflow.
+The persistent role is defined in [pr-maker.md](src/nyanpasu_github_pr_maker/instructions/pr-maker.md). Nyanpasu combines it with the built-in service instructions, authentication guidance and `extra_prompt`. The selected CLI discovers project conventions in the task workspace.
 
 PR creation and follow-up use the task kinds `github_pr_maker.create` and `github_pr_maker.followup`. Route them independently under `tasks.kinds`; see [runtime configuration](../../README.md#runtime-configuration). Each task resolves its own execution target when admitted, and a newly selected backend starts a fresh native session for the existing context. Repository memory access follows the same [audience configuration](../../README.md#background-memory) as other GitHub tasks.
 

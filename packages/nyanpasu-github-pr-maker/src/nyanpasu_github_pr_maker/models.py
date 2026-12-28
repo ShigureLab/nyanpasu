@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from nyanpasu_github.models import GitHubRepoSettings, InstructionDocumentSettings, as_str_tuple
+from nyanpasu_github.models import GitHubRepoSettings, as_str_tuple
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
@@ -10,7 +10,6 @@ class GitHubPrMakerConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     repos: dict[str, GitHubRepoSettings] = Field(default_factory=dict)
-    instruction_docs: tuple[InstructionDocumentSettings, ...] = ()
     branch_prefix: str = "nyanpasu"
     default_base_branch: str = "main"
     dry_run: bool = False

@@ -680,7 +680,7 @@ class AgentService:
                     backend_name,
                     context=context,
                     memory_context=memory_context,
-                    developer_instructions=developer_instructions if execution.driver == "claude-code" else None,
+                    developer_instructions=developer_instructions if execution.driver != "codex" else None,
                 )
             )
             if not await to_thread.run_sync(self.store.task_is_active, task.task_id):
@@ -690,13 +690,16 @@ class AgentService:
                 await self._start_steering(task, functools.partial(backend.steer_turn, thread_id, turn_id))
 
         control_context = contextlib.nullcontext(None) if memory_job else self.control.turn(task.task_id)
-        async with control_context as control, self.backends.turn(backend_name) as backend:
+        async with (
+            control_context as control,
+            self.backends.turn(backend_name, control_file=control.file if control else None) as backend,
+        ):
             if memory_job:
                 result = await self.memory_plugin.run_job(task, backend, context.session_worktree, on_started)
             else:
                 assert control is not None
                 memory_context = asdict(control.memory_context)
-                role_instructions = self._runtime_instructions(task)
+                role_instructions = task.role_instructions
                 run_turn = backend.run_turn
                 if isinstance(backend, CodexAppServerBackend):
                     if first_child_turn:
@@ -705,12 +708,12 @@ class AgentService:
                     run_turn = functools.partial(
                         backend.run_turn,
                         task_context=CodexTaskContext(
-                            task.context_key if task.spawned_by_task_id or task.coalesce_key else task.task_id,
-                            role_instructions + "\n\n" + CODEX_WAIT_INSTRUCTIONS,
-                            control.memory_context.prompt,
+                            task.context_key,
+                            role_instructions,
+                            memory=control.memory_context.prompt,
+                            control=control.control_prompt + "\n" + CODEX_WAIT_INSTRUCTIONS,
                         ),
                     )
-                    developer_instructions = control.control_prompt
                 else:
                     developer_instructions = role_instructions + control.prompt
                     if execution.driver == "codex":
@@ -742,7 +745,7 @@ class AgentService:
                 backend_name,
                 context=context,
                 memory_context=memory_context,
-                developer_instructions=developer_instructions if execution.driver == "claude-code" else None,
+                developer_instructions=developer_instructions if execution.driver != "codex" else None,
             )
         )
         pending = [
@@ -996,17 +999,6 @@ class AgentService:
             "{{NYANPASU_WORKTREE}}",
             str(event_worktree or session_worktree or Path.cwd()),
         )
-
-    def _runtime_instructions(self, task: AgentTask) -> str:
-        instructions = task.developer_instructions.strip()
-        if task.instruction_docs:
-            instructions += "\n\nConfigured instruction documents:\n"
-            for doc in task.instruction_docs:
-                instructions += f"\n--- {doc.name}"
-                if doc.source:
-                    instructions += f" ({doc.source})"
-                instructions += f" ---\n{doc.content.strip()}\n"
-        return instructions.strip()
 
     async def _acquire_context_lease(self, task: AgentTask) -> None:
         waited = False

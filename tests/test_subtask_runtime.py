@@ -536,10 +536,12 @@ async def test_control_cli_scopes_calls_freezes_evidence_and_revokes_capability(
         await started.wait()
         command = next(line for line in backend.instructions[0].splitlines() if line.startswith("Pipe a JSON"))
         argv = shlex.split(command.split("request to: ")[1])
-        control = Path(argv[-2])
+        (control,) = agent.control.path.parent.glob("*.json")
+        assert str(control) not in command
         capability = json.loads(control.read_text())
         proc = await asyncio.create_subprocess_exec(
             *argv,
+            env={"NYANPASU_CONTROL_FILE": str(control)},
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
         )

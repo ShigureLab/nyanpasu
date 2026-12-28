@@ -363,7 +363,6 @@ async def test_pr_maker_registers_managed_pr_when_follow_up_enabled(tmp_path: Pa
 @pytest.mark.anyio
 async def test_pr_maker_follow_up_poller_dispatches_changed_pr(tmp_path: Path, monkeypatch) -> None:
     followup_module = importlib.import_module("nyanpasu_github_pr_maker.followup")
-    instruction_path = tmp_path / "instructions.md"
     first = _pr_view(head_sha="abc123")
     second = _pr_view(head_sha="def456", failing_checks=("unit",))
     seen_env: list[dict[str, str] | None] = []
@@ -381,7 +380,6 @@ async def test_pr_maker_follow_up_poller_dispatches_changed_pr(tmp_path: Path, m
         runtime,
         {
             "follow_up_enabled": False,
-            "instruction_docs": [{"path": str(instruction_path)}],
             "repos": {
                 "ExampleOrg/ExampleRepo": {
                     "local_path": str(tmp_path / "repo"),
@@ -424,7 +422,6 @@ async def test_pr_maker_follow_up_poller_dispatches_changed_pr(tmp_path: Path, m
         plugin_module = importlib.import_module("nyanpasu_github_pr_maker.plugin")
         second = _pr_view(head_sha="latest-head", failing_checks=("integration",))
         monkeypatch.setattr(plugin_module, "fetch_pull_request_view", fetch_pr)
-        instruction_path.write_text("Use the current repository instructions.", encoding="utf-8")
         context = AgentContext(
             context_key=follow_up_task.context_key,
             thread_id="existing-thread",
@@ -444,8 +441,6 @@ async def test_pr_maker_follow_up_poller_dispatches_changed_pr(tmp_path: Path, m
         assert "Update docs." not in resumed.prompt
         assert "Original task (restored" in restored.prompt and "Update docs." in restored.prompt
         assert resumed.developer_instructions == restored.developer_instructions
-        assert resumed.instruction_docs == restored.instruction_docs
-        assert resumed.instruction_docs[0].content == "Use the current repository instructions."
     finally:
         await plugin.shutdown()
 

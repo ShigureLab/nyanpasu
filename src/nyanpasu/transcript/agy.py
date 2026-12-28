@@ -7,7 +7,7 @@ from uuid import UUID
 
 import anyio.to_thread as to_thread
 
-from nyanpasu.agy import INSTRUCTIONS_END, INSTRUCTIONS_START, TURN_PREFIX
+from nyanpasu.agy import TURN_PREFIX
 from nyanpasu.environment import agy_home
 from nyanpasu.redaction import redact
 from nyanpasu.safe_files import open_regular_file
@@ -56,6 +56,11 @@ def agy_metadata(thread_id: str, steps: Iterable[dict]) -> SessionMetadata:
         created = created or updated
         model = step.get("model") or model
     return SessionMetadata(id=thread_id, backend="agy", model=redact(model), created_at=created, updated_at=updated)
+
+
+# Older sessions stored the instruction block in USER_INPUT.
+INSTRUCTIONS_START = "<nyanpasu_instructions>\n"
+INSTRUCTIONS_END = "\n</nyanpasu_instructions>\n\n"
 
 
 def user_request(text: str, step_id: str) -> tuple[str, str, str]:

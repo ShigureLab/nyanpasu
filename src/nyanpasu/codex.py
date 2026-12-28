@@ -16,7 +16,7 @@ from nyanpasu.diagnostics import diagnostic
 from nyanpasu.environment import codex_home, process_env
 from nyanpasu.execution import ExecutionStarted, json_lines, stop_process
 from nyanpasu.models import RunResult
-from nyanpasu.safe_files import open_regular_file
+from nyanpasu.transcript.codex import open_rollout
 
 if TYPE_CHECKING:
     from nyanpasu.config import NyanpasuConfig
@@ -24,15 +24,15 @@ if TYPE_CHECKING:
     from nyanpasu.targets import ExecutionTarget
 
 SUBPROCESS_BUFFER_LIMIT = 64 * 1024 * 1024
-CONTEXT_HISTORY_TAIL_BYTES = 4 * 1024 * 1024
 TASK_CONTEXT_PREFIX = "Nyanpasu task context "
 
 
 @dataclass(frozen=True)
 class CodexTaskContext:
-    task_id: str
+    context_key: str
     instructions: str
     memory: str = ""
+    control: str = ""
 
 
 class CodexTurnError(RuntimeError):
@@ -59,12 +59,12 @@ class CodexSessionSource(Protocol):
 
 
 class CodexAppServerBackend:
-    def __init__(self, config: NyanpasuConfig, name: str = "codex") -> None:
+    def __init__(self, config: NyanpasuConfig, name: str = "codex", *, control_file: Path | None = None) -> None:
         configured = config.backends[name]
         if not isinstance(configured, CodexBackendConfig):
             raise ValueError(f"backend {name} is not a Codex backend")
         self.config = configured
-        self._env = MappingProxyType(safe_codex_env(config, name))
+        self._env = MappingProxyType(safe_codex_env(config, name, control_file=control_file))
         self.native_home = codex_home(self._env)
         self._proc: asyncio.subprocess.Process | None = None
         self._reader_task: asyncio.Task[None] | None = None
@@ -119,9 +119,11 @@ class CodexAppServerBackend:
                 await on_started(active_thread_id, None)
             items = []
             if task_context is not None:
-                task_digest = hashlib.sha256(task_context.task_id.encode()).hexdigest()
+                task_digest = hashlib.sha256(task_context.context_key.encode()).hexdigest()
                 task_prefix = f"{TASK_CONTEXT_PREFIX}{task_digest} "
                 sections = {"instructions": f"{task_prefix}instructions\n\n{task_context.instructions}"}
+                if task_context.control:
+                    sections["control"] = f"{task_prefix}control\n\n{task_context.control}"
                 if task_context.memory:
                     sections["memory"] = f"{task_prefix}memory\n\n{task_context.memory}"
                 path = thread.get("path") if thread_id else None
@@ -134,8 +136,7 @@ class CodexAppServerBackend:
             if developer_instructions:
                 items.append(_developer_message(developer_instructions))
             if items:
-                # Additional context truncates long blocks. Inject the current control
-                # and any stable context that the restored history cannot supply.
+                # Inject only sections absent from the restored history. additionalContext truncates long blocks.
                 await self._request(
                     "thread/inject_items",
                     {"threadId": active_thread_id, "items": items},
@@ -527,42 +528,46 @@ def _developer_message(text: str) -> dict[str, Any]:
 
 
 def _retained_task_context(root: Path, path: Path, task_prefix: str, sections: dict[str, str]) -> set[str]:
+    # A long tool result may put still-active instructions far behind the tail.
+    # Stream the journal and keep only the latest version of each section.
     retained: set[str] = set()
-    seen: set[str] = set()
-    try:
-        with open_regular_file(root, path.relative_to(root)) as rollout:
-            start = max(0, rollout.seek(0, os.SEEK_END) - CONTEXT_HISTORY_TAIL_BYTES)
-            rollout.seek(start)
-            tail = rollout.read(CONTEXT_HISTORY_TAIL_BYTES)
-        lines = tail.splitlines()
-        # The tail can begin inside a record. Older context outside the tail is
-        # also unverified, so send the current context again if needed.
-        for line in reversed(lines[1:] if start else lines):
-            entry = json.loads(line)
-            kind, payload = entry["type"], entry["payload"]
-            if kind == "compacted" or (kind == "event_msg" and payload.get("type") == "thread_rolled_back"):
-                break
-            if kind != "response_item" or payload.get("role") != "developer":
-                continue
-            content = payload.get("content", [])
-            if len(content) != 1 or content[0].get("type") != "input_text":
-                continue
-            text = content[0]["text"]
+
+    def observe(item: dict) -> None:
+        if item.get("role") != "developer":
+            return
+        for part in item.get("content", []):
+            text = part.get("text", "")
             if not text.startswith(TASK_CONTEXT_PREFIX):
                 continue
             if not text.startswith(task_prefix):
-                break
+                retained.clear()
+                continue
             section = text.partition("\n")[0].removeprefix(task_prefix)
-            if section in sections and section not in seen:
-                seen.add(section)
-                if text == sections[section]:
-                    retained.add(section)
-                if len(seen) == len(sections):
-                    break
+            if sections.get(section) == text:
+                retained.add(section)
+            else:
+                retained.discard(section)
+
+    marker = TASK_CONTEXT_PREFIX.encode()
+    try:
+        with open_rollout(path, root) as rollout:
+            for line in rollout:
+                if marker not in line and b'"compacted"' not in line and b'"thread_rolled_back"' not in line:
+                    continue
+                entry = json.loads(line)
+                kind, payload = entry["type"], entry["payload"]
+                if kind == "compacted":
+                    retained.clear()
+                    for item in payload.get("replacement_history") or ():
+                        observe(item)
+                elif kind == "event_msg" and payload.get("type") == "thread_rolled_back":
+                    retained.clear()
+                elif kind == "response_item":
+                    observe(payload)
     except (OSError, ValueError):
         return set()
     return retained
 
 
-def safe_codex_env(config: NyanpasuConfig, name: str = "codex") -> dict[str, str]:
-    return process_env(config.backends[name].process, cwd=config.state_dir, backend="codex")
+def safe_codex_env(config: NyanpasuConfig, name: str = "codex", *, control_file: Path | None = None) -> dict[str, str]:
+    return process_env(config.backends[name].process, cwd=config.state_dir, backend="codex", control_file=control_file)

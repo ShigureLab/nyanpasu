@@ -5,6 +5,8 @@ import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from nyanpasu.task_control_client import CONTROL_FILE_ENV
+
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
@@ -68,7 +70,9 @@ COMMON_ENV = frozenset(
 HOME_KEY = {"codex": "CODEX_HOME", "claude-code": "CLAUDE_CONFIG_DIR", "agy": "HOME"}
 
 
-def process_env(config: ProcessConfig, *, cwd: Path, backend: str, only: set[str] | None = None) -> dict[str, str]:
+def process_env(
+    config: ProcessConfig, *, cwd: Path, backend: str, only: set[str] | None = None, control_file: Path | None = None
+) -> dict[str, str]:
     inherited = dict(os.environ)
     home_key = HOME_KEY[backend]
     allowed = COMMON_ENV | {home_key} | set(config.pass_env)
@@ -80,6 +84,10 @@ def process_env(config: ProcessConfig, *, cwd: Path, backend: str, only: set[str
     for key, source in config.env.items():
         if only is None or key in only:
             env[key] = resolve_env_value(source, name=f"{backend}.env.{key}", cwd=cwd, env=inherited)
+    # A resumed session keeps the same command. Only this turn's process gets its live capability.
+    env.pop(CONTROL_FILE_ENV, None)
+    if control_file is not None:
+        env[CONTROL_FILE_ENV] = str(control_file)
     # The CLI runs in task worktrees; history readers must use the same home.
     if home_key in env:
         env[home_key] = str(Path(env[home_key]).expanduser().resolve())

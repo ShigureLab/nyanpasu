@@ -8,8 +8,9 @@ import sys
 
 import pytest
 
-from nyanpasu.codex import CodexAppServerBackend, CodexTaskContext
+from nyanpasu.codex import CodexAppServerBackend, CodexTaskContext, _retained_task_context
 from nyanpasu.config import CodexBackendConfig, NyanpasuConfig, ProcessConfig
+from nyanpasu.models import AgentTask, TaskAction
 from nyanpasu.targets import ExecutionTarget
 
 if sys.version_info >= (3, 14):
@@ -182,7 +183,15 @@ async def test_resumed_turn_delivers_current_instructions_to_model(tmp_path, cod
 @pytest.mark.anyio
 async def test_resumed_task_reuses_context_until_it_changes_or_is_compacted(tmp_path, codex_responses):
     config, execution, requests = codex_responses
-    role = "Follow the current review workflow.\n" * 800
+    (tmp_path / "AGENTS.md").write_text("Use the workspace conventions.")
+    task = AgentTask(
+        task_id="task-a",
+        action=TaskAction.RUN,
+        context_key="context",
+        prompt="Return done.",
+        developer_instructions="Follow the current review workflow.\n" * 800,
+    )
+    role = task.role_instructions
     revised_role = "Follow the revised review workflow.\n" * 800
     original = "Authorized memory summaries: revision one\n" * 150
     updated = "Authorized memory summaries: revision two\n" * 150
@@ -196,17 +205,17 @@ async def test_resumed_task_reuses_context_until_it_changes_or_is_compacted(tmp_
         ("task-b", revised_role, updated, 1),
         ("task-b", revised_role, updated, 1),
     ]
+    control_text = "Nyanpasu task control: use the private client."
     for index, (task_id, instructions, memory, copies) in enumerate(cases):
         control = tmp_path / f"control-{index}.json"
         control.write_text("{}")
-        backend = CodexAppServerBackend(config)
+        backend = CodexAppServerBackend(config, control_file=control)
         try:
             result = await backend.run_turn(
                 cwd=tmp_path,
                 prompt="Return done.",
                 thread_id=thread_id,
-                developer_instructions=f"Current task control file: {control}",
-                task_context=CodexTaskContext(task_id, instructions, memory),
+                task_context=CodexTaskContext(task_id, instructions, memory, control_text),
                 execution=execution,
             )
         finally:
@@ -215,9 +224,13 @@ async def test_resumed_task_reuses_context_until_it_changes_or_is_compacted(tmp_
         assert result.final_message == "done"
         thread_id = result.thread_id
         developer_text = _developer_text(requests[-1])
+        if index < 2:
+            assert json.dumps(requests[-1]["input"]).count("Use the workspace conventions.") == 1
+            assert "Use the workspace conventions." not in developer_text
         assert developer_text.count(instructions) == copies
         assert developer_text.count(memory) == copies
-        assert developer_text.rsplit("Current task control file: ", 1)[1].splitlines()[0] == str(control)
+        assert developer_text.count(control_text) == copies
+        assert str(control) not in developer_text
 
         if index == 4:
             # Replay the compaction shape observed in Relax #688: the replacement
@@ -238,3 +251,27 @@ async def test_resumed_task_reuses_context_until_it_changes_or_is_compacted(tmp_
             assert str(tmp_path / "control-4.json") not in developer_text
 
     assert len(requests) == len(cases)
+
+
+def test_retained_sections_survive_long_rollouts_and_follow_replacement_history(tmp_path):
+    path = tmp_path / "rollout.jsonl"
+    prefix = "Nyanpasu task context key "
+    sections = {k: f"{prefix}{k}\n\ncurrent" for k in ("instructions", "memory", "control")}
+
+    def message(text):
+        return {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": text}]}
+
+    def record(kind, payload):
+        with path.open("a") as f:
+            print(json.dumps({"type": kind, "payload": payload}), file=f)
+
+    for text in sections.values():
+        record("response_item", message(text))
+    record("response_item", {"type": "function_call_output", "output": "z" * (4 * 1024 * 1024)})
+    assert _retained_task_context(tmp_path, path, prefix, sections) == set(sections)
+    record("response_item", message(sections["memory"] + " changed"))
+    assert _retained_task_context(tmp_path, path, prefix, sections) == {"instructions", "control"}
+    record("compacted", {"replacement_history": [message(sections["control"])]})
+    assert _retained_task_context(tmp_path, path, prefix, sections) == {"control"}
+    record("event_msg", {"type": "thread_rolled_back"})
+    assert not _retained_task_context(tmp_path, path, prefix, sections)

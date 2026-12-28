@@ -28,7 +28,12 @@ def request(method, result):
 
 def main():
     session, *args = sys.argv[1:]
-    assert args == ["--sandbox", "acp"]
+    assert args[:-1] == ["--sandbox", "acp", "--add-dir"]
+    rules = (Path(args[-1]) / ".agents/rules/nyanpasu-0000.md").read_text()
+    assert rules.startswith("---\ntrigger: always_on\n---\n")
+    assert rules.count("Nyanpasu task control") == 1
+    control = os.environ["NYANPASU_CONTROL_FILE"]
+    assert Path(control).is_file() and control not in rules
     assert os.environ["GEMINI_API_KEY"] == "provided" and "NYANPASU__SERVER__TOKEN" not in os.environ
     log = Path.home() / ".gemini/antigravity-cli/brain" / session / ".system_generated/logs/transcript_full.jsonl"
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -45,6 +50,8 @@ def main():
     prompt = receive()
     assert prompt["method"] == "session/prompt" and prompt["params"]["sessionId"] == session
     text = prompt["params"]["prompt"][0]["text"]
+    assert "Nyanpasu task control" not in text and "role " not in text and control not in text
+    assert ("role 1" if log.exists() else "role 0") in rules
     send(id=1, method="session/request_permission", params={"sessionId": session})
     assert receive()["result"]["outcome"]["outcome"] == "cancelled"
 

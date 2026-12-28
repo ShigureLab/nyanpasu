@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import tempfile
+from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
@@ -15,14 +17,11 @@ from nyanpasu.redaction import redact
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
-    from pathlib import Path
 
     from nyanpasu.config import NyanpasuConfig
     from nyanpasu.targets import ExecutionTarget
 
 TURN_PREFIX = "<!-- nyanpasu-turn "
-INSTRUCTIONS_START = "<nyanpasu_instructions>\n"
-INSTRUCTIONS_END = "\n</nyanpasu_instructions>\n\n"
 AFTER_PERMISSION_DENIAL = (
     "The last tool request was denied. Do not retry it, bypass the denial or repeat completed actions. "
     "Continue independent work under the original instructions. If a required step is blocked, "
@@ -31,15 +30,40 @@ AFTER_PERMISSION_DENIAL = (
 )
 
 
+@contextlib.contextmanager
+def system_rules(instructions: str):
+    """ACP and print mode reload always-on rules on resume, outside the conversation history."""
+    if not instructions:
+        yield []
+        return
+    with tempfile.TemporaryDirectory(prefix="nyanpasu-rules-") as folder:
+        rules = Path(folder) / ".agents/rules"
+        rules.mkdir(parents=True)
+        # Treat embedded file includes as literal text, including those in recalled evidence.
+        body = instructions.replace("@[", "@\u200b[").encode()
+        header = b"---\ntrigger: always_on\n---\n"
+        limit = 24_000 - len(header)
+        index = 0
+        while body:
+            end = body.rfind(b"\n", 0, limit) + 1 if len(body) > limit else len(body)
+            chunk = body[:end] if end else body[:limit].decode(errors="ignore").encode()
+            (rules / f"nyanpasu-{index:04}.md").write_bytes(header + chunk)
+            body = body[len(chunk) :]
+            index += 1
+        yield ["--add-dir", folder]
+
+
 class AgyBackend:
     """One Antigravity CLI process per turn, resumed by native conversation ID."""
 
-    def __init__(self, config: NyanpasuConfig, name: str = "agy"):
+    def __init__(self, config: NyanpasuConfig, name: str = "agy", *, control_file: Path | None = None):
         configured = config.backends[name]
         if not isinstance(configured, AgyBackendConfig):
             raise ValueError(f"backend {name} is not an Antigravity CLI backend")
         self.config = configured
-        self.env = MappingProxyType(process_env(configured.process, cwd=config.state_dir, backend="agy"))
+        self.env = MappingProxyType(
+            process_env(configured.process, cwd=config.state_dir, backend="agy", control_file=control_file)
+        )
         self._runner = JsonProcessRunner()
         self._turns: dict[tuple[str, str], AgyClient] = {}
 
@@ -65,10 +89,6 @@ class AgyBackend:
     ) -> RunResult:
         if thread_id is not None:
             thread_id = str(UUID(thread_id))
-        # Antigravity appends system instructions permanently, including across resume.
-        # Keep task-specific control and memory in the current input only.
-        if developer_instructions:
-            prompt = f"{INSTRUCTIONS_START}{developer_instructions}{INSTRUCTIONS_END}{prompt}"
         if output_schema is not None:
             return await self._structured_turn(
                 cwd=cwd,
@@ -77,6 +97,7 @@ class AgyBackend:
                 execution=execution,
                 on_started=on_started,
                 output_schema=output_schema,
+                instructions=developer_instructions,
             )
 
         result = None
@@ -120,13 +141,14 @@ class AgyBackend:
                 return
             raise PermissionError("agy tool permission denied; task completion unconfirmed, see the session transcript")
 
-        returncode, stderr = await self._runner.interact(
-            [*self.config.process.command, "acp"],
-            cwd=cwd,
-            env=self.env,
-            timeout=execution.turn_timeout_seconds,
-            exchange=exchange,
-        )
+        with system_rules(developer_instructions) as flags:
+            returncode, stderr = await self._runner.interact(
+                [*self.config.process.command, "acp", *flags],
+                cwd=cwd,
+                env=self.env,
+                timeout=execution.turn_timeout_seconds,
+                exchange=exchange,
+            )
         if returncode or result is None:
             raise RuntimeError(stderr or f"agy acp exited {returncode}")
         return result
@@ -140,6 +162,7 @@ class AgyBackend:
         execution: ExecutionTarget,
         on_started: ExecutionStarted | None,
         output_schema: dict[str, Any],
+        instructions: str,
     ) -> RunResult:
         # Only print mode exposes native JSON Schema enforcement.
         argv = [
@@ -184,14 +207,15 @@ class AgyBackend:
             elif event.get("event") == "result":
                 result = event["result"]
 
-        returncode, stderr = await self._runner.run(
-            argv,
-            cwd=cwd,
-            env=self.env,
-            timeout=execution.turn_timeout_seconds,
-            input_text=json.dumps(message, ensure_ascii=False) + "\n",
-            received=received,
-        )
+        with system_rules(instructions) as flags:
+            returncode, stderr = await self._runner.run(
+                [*argv, *flags],
+                cwd=cwd,
+                env=self.env,
+                timeout=execution.turn_timeout_seconds,
+                input_text=json.dumps(message, ensure_ascii=False) + "\n",
+                received=received,
+            )
         if not isinstance(result, dict):
             raise RuntimeError(stderr or f"agy exited {returncode} without a result")
         if returncode or result.get("status") != "SUCCESS":
