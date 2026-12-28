@@ -13,6 +13,8 @@ Ordinary tasks use the [Agent Client Protocol server](https://antigravity.google
 
 For ordinary tasks, Nyanpasu starts a new session with a [custom agent](https://antigravity.google/docs/cli/commands/agents/) in a private temporary `--add-dir` directory. That agent contains the role, task controls and initial memory. The CLI retains the agent on resume, so subsequent launches omit the agent file and both flags. This was tested with CLI 1.6.4. Sessions created with the older temporary rules keep their existing history and receive no retroactive agent definition.
 
+The agent declares its tools explicitly. In CLI 1.6.4 the default custom agent lacks `run_command`, which reviews need for GitHub and task control. Resuming a session keeps its original tools, so start a fresh session to apply changes to this list. Native permission settings still govern tool execution.
+
 One-shot memory jobs use a temporary always-on rule. With CLI 1.6.4, combining `--agent` and `--json-schema` can return success without `structured_output`. Nyanpasu requires the native structured result.
 
 The adapter was tested with CLI 1.5.31 and active input with 1.5.32. While a prompt is running, another `session/prompt` on the same ACP stream releases the earlier RPC with `end_turn`. Nyanpasu waits for the latest reply and groups both native inputs under the same task turn. JSON Schema tasks and permission-denial continuations do not accept updates.

@@ -50,7 +50,13 @@ def session_agent(instructions: str, *, structured: bool = False):
         name = f"nyanpasu-{uuid4().hex}"
         agent = Path(folder) / ".agents/agents" / name / "agent.md"
         agent.parent.mkdir(parents=True)
-        agent.write_text(f"---\nname: {name}\ndescription: Nyanpasu task agent\n---\n{body}", encoding="utf-8")
+        # Custom agents default to a read-only tool set without run_command.
+        agent.write_text(
+            f"---\nname: {name}\ndescription: Nyanpasu task agent\n"
+            "tools: [read_file, edit_file, write_file, run_command, manage_task, search_web]\n"
+            f"---\n{body}",
+            encoding="utf-8",
+        )
         yield ["--add-dir", folder, "--agent", name]
 
 

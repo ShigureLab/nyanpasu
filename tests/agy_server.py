@@ -43,8 +43,10 @@ def main():
         agent = Path(args[3]) / ".agents/agents" / args[5] / "agent.md"
         instructions = agent.read_text()
         assert instructions.startswith(f"---\nname: {args[5]}\n")
-        assert instructions.count("Nyanpasu task control") == 1
-        assert "role 0" in instructions and control not in instructions
+        header, _, body = instructions.partition("\n---\n")
+        assert "tools: [read_file, edit_file, write_file, run_command, manage_task, search_web]" in header.splitlines()
+        assert body.count("Nyanpasu task control") == 1
+        assert "role 0" in body and control not in instructions
         params = request("session/new", {"sessionId": session})
     assert params["cwd"] == str(Path.cwd()) and params["mcpServers"] == []
     for key, value in (("model", "local"), ("thought_level", "high")):
