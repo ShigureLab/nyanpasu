@@ -5,7 +5,7 @@ Name the responsibility and find who relies on it. Compare what the simpler vers
 - For repeated checks, compare inputs and error behavior at each boundary. A parser may already guarantee what an internal helper checks again.
 - For parallel state, trace the source of truth through updates, retries and recovery. Can callers derive the value at the right time?
 - For adapters or older paths, check external protocols, supported versions and persisted data before removing them.
-- For a convention, find its source or comparable code doing the same job. Explain what diverges and why that matters here. Leave formatting to tooling.
+- For a convention, find its source or comparable code doing the same job. Explain what diverges and why that matters here.
 
 Recommend a specific deletion, merge, reuse or alignment only with evidence it preserves the contract. A smaller example alone cannot establish that a production layer is redundant.
 

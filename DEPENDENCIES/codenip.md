@@ -2,6 +2,8 @@
 
 [Codenip](https://github.com/ShigureLab/codenip) is an optional GitHub reviewer skill. For each pinned diff, a Sol coordinator selects up to eight relevant rules from the installed catalog. The service freezes the selection and queues one Luna worker per rule. Workers share `runtime.turn_concurrency` with other model turns.
 
+Automated reviews exclude `DOC001` (Markdown line wrapping). The coordinator can still select `PR001` to verify behavior-preservation claims against the diff.
+
 ## Install and enable
 
 Use authenticated [Git](git.md) with access to the Codenip repository. Run the following with the service account's environment and substitute its native skill directory for `skill_dir`.

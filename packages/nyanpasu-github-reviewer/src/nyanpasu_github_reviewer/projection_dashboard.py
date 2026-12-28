@@ -36,6 +36,8 @@ class ProjectionBoardInput(EmptyInput):
 
     @model_validator(mode="after")
     def check_mode(self) -> Self:
+        if not self.model_fields_set:
+            return self
         if self.revision is None:
             if self.data is None or self.changes is not None or self.inventory_id is not None:
                 raise ValueError("Create with complete data only. Updates require the observed revision.")
@@ -75,11 +77,22 @@ def board_fields(request: ProjectionBoardInput, source: dict, previous: dict, re
     """Prepare only the supplied fields and the facts owned by this review."""
     fields = dict(request.data or request.changes or {})
     if request.data is not None:
-        if fields.get("source") != source:
+        fields.setdefault("findings", {})
+        if "source" in fields and fields["source"] != source:
             raise ValueError("dashboard source must match the pinned review inventory")
     elif "source" in fields:
         raise ValueError("source is derived from the pinned inventory")
     fields["source"] = source
+    if fields.get("status") in {"approved", "comment", "changes_requested"}:
+        # Progress belongs to the live review. Findings and CI have their own lifecycle.
+        stages = fields.pop("stages", None)
+        if stages is not None:
+            if not isinstance(stages, dict) or not all(isinstance(stage, dict) for stage in stages.values()):
+                raise ValueError("Expected review stages by name")
+            if any(stage.get("status") in {"pending", "running", "incomplete"} for stage in stages.values()):
+                raise ValueError("Finish pending review work or report the review as incomplete")
+        if "stages" in previous:
+            fields["stages"] = None
     # A review update installs the new profile even when it only changes one finding.
     legacy = previous.get("simplification", {})
     if "simplification" not in fields and "production" in legacy:
@@ -102,9 +115,11 @@ def board_fields(request: ProjectionBoardInput, source: dict, previous: dict, re
         raise ValueError("Group review_focus.interfaces by kind and name as in review.schema.json")
     interfaces = {}
     for group, rows in groups.items():
-        manual = {key: row for key, row in rows.items() if "projection" not in row}
-        if manual:
-            interfaces[group] = manual
+        # Public code symbols share one section on the slate.
+        kind = "api" if group in {"class", "method", "function", "functions", "python"} else group
+        for key, row in rows.items():
+            if "projection" not in row:
+                interfaces.setdefault(kind, {})[key] = row
     for name, result in results.items():
         if result["status"] != "changed" or result["section"] == "architecture":
             continue
@@ -113,8 +128,6 @@ def board_fields(request: ProjectionBoardInput, source: dict, previous: dict, re
 
     if "review_focus" in fields or before or interfaces or request.summaries:
         focus = {**focus, "interfaces": interfaces}
-        if not before and "review_focus" not in fields:
-            focus["similar_prs"] = None
         if results or "architecture_projections" in before or "architecture_projections" in focus:
             focus["architecture_projections"] = {k: {"summary": v} for k, v in request.summaries.items()}
         fields["review_focus"] = focus

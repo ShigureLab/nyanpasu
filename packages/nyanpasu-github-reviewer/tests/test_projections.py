@@ -116,6 +116,7 @@ def board_task(results, **kwargs):
         action=TaskAction.RUN,
         context_key="test",
         prompt="review",
+        execution=NyanpasuConfig().resolve_execution(),
         metadata={
             "pull_request": pr.model_dump(mode="json"),
             "review_inventory": source,
@@ -140,12 +141,13 @@ def graph_task(tmp_path):
     return board_task({"graph": result}, summaries={"graph": "Edge changed"})
 
 
-def test_projected_board_rejects_ungrouped_interfaces_before_render(tmp_path, monkeypatch):
+@pytest.mark.parametrize("interfaces", [["old entry"], {"api": ["call"]}, {"api": {"call": "text"}}])
+def test_projected_board_rejects_malformed_interfaces_before_render(tmp_path, monkeypatch, interfaces):
     plugin = GitHubReviewerPlugin(config_for(tmp_path, tmp_path / "definitions"))
     render = Mock(side_effect=AssertionError("unexpected render"))
     monkeypatch.setattr(importlib.import_module("nyanpasu_github_reviewer.plugin"), "render_diagram", render)
     task, request = graph_task(tmp_path)
-    request.data["review_focus"] = {"interfaces": ["old entry"]}
+    request.data["review_focus"] = {"interfaces": interfaces}
     with pytest.raises(ValueError, match="review_focus.interfaces"):
         plugin._projection_board(task, request)
     render.assert_not_called()
@@ -161,7 +163,6 @@ def test_agent_selects_only_relevant_components_on_each_apply(tmp_path, monkeypa
     monkeypatch.setattr(module, "publish_attachment", upload)
     monkeypatch.setattr(module, "apply_board", slate)
     monkeypatch.setattr(plugin, "_verify_review", Mock(return_value={}))
-    monkeypatch.setattr(module, "_has_skip_review_label", Mock(return_value=False))
     task, request = board_task(
         {
             "python-calls": {
@@ -248,7 +249,6 @@ def test_verified_publication_rechecks_after_upload(tmp_path, monkeypatch):
     module = importlib.import_module("nyanpasu_github_reviewer.plugin")
     verify = Mock(side_effect=[{}, ValueError("review range changed")])
     monkeypatch.setattr(plugin, "_verify_review", verify)
-    monkeypatch.setattr(module, "_has_skip_review_label", Mock(return_value=False))
     monkeypatch.setattr(module, "publish_attachment", Mock(return_value="https://example.com/image.png"))
     slate = Mock()
     monkeypatch.setattr(module, "apply_board", slate)
@@ -263,7 +263,6 @@ def test_publish_projected_board_uses_observed_slate_revision(tmp_path, monkeypa
     plugin = GitHubReviewerPlugin(config_for(tmp_path, tmp_path / "definitions"))
     module = importlib.import_module("nyanpasu_github_reviewer.plugin")
     monkeypatch.setattr(plugin, "_verify_review", Mock(return_value={}))
-    monkeypatch.setattr(module, "_has_skip_review_label", Mock(return_value=False))
     url = "https://github.com/user-attachments/assets/003c187e-6490-459e-81b7-21993500ac5a"
     monkeypatch.setattr(module, "publish_attachment", Mock(return_value=url))
     slate = Mock(return_value=subprocess.CompletedProcess([], 0, '{"action":"updated","revision":13}', ""))
@@ -342,7 +341,6 @@ async def test_review_dashboard_without_projections_previews_and_publishes_one_p
     monkeypatch.setattr(module, "read_review_dashboard", lambda *_: {"revision": 6, "data": board})
     verify = Mock()
     monkeypatch.setattr(plugin, "_verify_review", verify)
-    monkeypatch.setattr(module, "_has_skip_review_label", lambda *_: False)
     slate = Mock(return_value=subprocess.CompletedProcess([], 0, '{"action":"updated","revision":7}', ""))
     monkeypatch.setattr(projection_dashboard, "_slate", slate)
     update = {
@@ -372,6 +370,7 @@ async def test_review_dashboard_without_projections_previews_and_publishes_one_p
     result = apply_patch(board, patch)
     validate(result, json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
     assert result["source"] == create.data["source"]
+    assert result["disclosure"] == "Powered by Nyanpasu with codex CLI default, please check the suggestions carefully."
     assert result["findings"] == {
         **board["findings"],
         "a/b~c": {**board["findings"]["a/b~c"], "status": "resolved"},
@@ -429,16 +428,24 @@ def test_dashboard_rejects_stale_or_destructive_changes_before_upload(tmp_path, 
     forbidden.assert_not_called()
 
 
-def test_create_uses_full_data_in_create_mode(tmp_path, monkeypatch):
+def test_create_fills_pinned_source_and_current_disclosure(tmp_path, monkeypatch):
     plugin = GitHubReviewerPlugin(config_for(tmp_path, tmp_path / "definitions"))
-    task, request = board_task({}, preview=True)
+    task, _ = board_task({})
+    request = ProjectionBoardInput(data={"summary": "Initial review", "disclosure": "stale"}, preview=True)
     slate = Mock(return_value=subprocess.CompletedProcess([], 0, '{"size_bytes":{"visible":42}}', ""))
     monkeypatch.setattr(projection_dashboard, "_slate", slate)
     result = plugin._projection_board(task, request)
     assert not result["published"] and result["size_bytes"]["visible"] == 42
     args, kwargs = slate.call_args
     assert args[-6:] == ("--mode", "create", "--data", "-", "--dry-run", "--diff")
-    assert json.loads(kwargs["input_text"]) == request.data
+    assert json.loads(kwargs["input_text"]) == {
+        "summary": "Initial review",
+        "findings": {},
+        "source": task.metadata["review_inventory"],
+        "disclosure": "Powered by Nyanpasu with codex CLI default, please check the suggestions carefully.",
+    }
+    with pytest.raises(ValueError, match="source"):
+        plugin._projection_board(task, ProjectionBoardInput(data={"source": {}}, preview=True))
 
 
 def test_attachment_publication_reuses_url_for_same_render_and_target(tmp_path, monkeypatch):
@@ -527,7 +534,6 @@ def test_no_writable_destination_keeps_summary_and_reports_failure(tmp_path, mon
     api = Mock(side_effect=[{"id": 42, "visibility": "public", "permissions": {"push": False}}, []])
     monkeypatch.setattr(projection_dashboard, "gh_json", api)
     monkeypatch.setattr(plugin, "_verify_review", Mock(return_value={}))
-    monkeypatch.setattr(module, "_has_skip_review_label", Mock(return_value=False))
     slate = Mock(return_value={"action": "created", "revision": 1})
     monkeypatch.setattr(module, "apply_board", slate)
     task, request = graph_task(tmp_path)
@@ -1003,3 +1009,54 @@ async def test_four_pushes_replace_full_pr_projections(tmp_path, monkeypatch, hi
         result["status"] == "empty"
         and result["comparison"] != empty.metadata["review_projections"]["session-release"]["comparison"]
     )
+
+
+def test_dashboard_read_only_does_not_publish(tmp_path, monkeypatch):
+    plugin = GitHubReviewerPlugin(config_for(tmp_path, tmp_path / "definitions"))
+    module = importlib.import_module("nyanpasu_github_reviewer.plugin")
+    task, _ = board_task({})
+    existing = {"revision": 3, "data": {"summary": "prior"}, "url": "https://example.org/slate"}
+    read = Mock(side_effect=[None, existing, ValueError("visible drift")])
+    monkeypatch.setattr(module, "read_review_dashboard", read)
+    monkeypatch.setattr(module, "apply_board", Mock(side_effect=AssertionError("unexpected write")))
+    assert plugin._projection_board(task, ProjectionBoardInput()) == {"dashboard": None}
+    assert plugin._projection_board(task, ProjectionBoardInput()) == {"dashboard": existing}
+    with pytest.raises(ValueError, match="visible drift"):
+        plugin._projection_board(task, ProjectionBoardInput())
+
+
+def test_finishing_review_removes_stale_progress_and_keeps_discussions():
+    board = json.loads((TEMPLATES_DIR / "review.example.json").read_text())
+    source = board["source"]
+    request = ProjectionBoardInput(
+        revision=6, inventory_id=source["inventory_id"], changes={"status": "comment", "summary": "补充了一处建议。"}
+    )
+    fields = projection_dashboard.board_fields(request, source, board, {})
+    result = apply_patch(board, projection_dashboard.board_patch(board, fields))
+    validate(result, json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
+    assert "stages" not in result
+    assert result["findings"] == board["findings"]
+    assert result["ci"] == board["ci"]
+
+
+@pytest.mark.parametrize("kind", ["class", "method", "function", "functions", "python"])
+def test_dashboard_groups_reported_symbols_under_public_api(kind):
+    source = json.loads((TEMPLATES_DIR / "review.example.json").read_text())["source"]
+    entry = {"change": "优先读取框内答案。", "url": "https://example.org/mopd.py"}
+    existing = {"MetricsClient.__init__": {"change": "新增可选参数。", "url": "https://example.org/client.py"}}
+    data = {"review_focus": {"interfaces": {"api": existing, kind: {"get_mopd_reward": entry}}}}
+    fields = projection_dashboard.board_fields(ProjectionBoardInput(data=data), source, {}, {})
+    assert fields["review_focus"]["interfaces"] == {"api": {**existing, "get_mopd_reward": entry}}
+
+
+@pytest.mark.parametrize("state", ["pending", "running", "incomplete"])
+def test_terminal_board_does_not_hide_outstanding_work(state):
+    progress = {"correctness": {"status": state, "summary": "核对调用路径。"}}
+    data = {"status": "approved", "summary": "已检查。", "stages": progress}
+    with pytest.raises(ValueError, match="incomplete"):
+        projection_dashboard.board_fields(ProjectionBoardInput(data=data), {}, {}, {})
+    progress["correctness"]["status"] = "completed"
+    fields = projection_dashboard.board_fields(ProjectionBoardInput(data=data), {}, {}, {})
+    assert "stages" not in fields
+    data["status"] = "reviewing"
+    assert projection_dashboard.board_fields(ProjectionBoardInput(data=data), {}, {}, {})["stages"] == progress

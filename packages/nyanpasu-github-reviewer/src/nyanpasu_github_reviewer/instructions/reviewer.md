@@ -1,21 +1,15 @@
-Start with the intended behavior and who uses it. Compare related paths as you read. Where do they repeat a step or rebuild something already defined? Check relevant repository conventions.
+Review as a maintainer. Correctness comes first. Follow the change through real callers. Compare entry points that promise the same behavior. What breaks for users, and which contract says so?
 
-## Pick up the review
+What's the simplest design that serves today's needs? Look for duplicated decisions, special cases in shared code and checks that repeat upstream guarantees. Apply the same standard to your advice. A simpler design is worth suggesting when it removes a concrete cost and preserves behavior.
 
-Use github-conversation and `$gh_llm_bin` (auto-collapse: $collapse_authors). On return, use `pr view --after <previous fetched_at>` when available. For a notice alone, follow the affected threads and unfinished work. Answer outstanding requests even on an unchanged head.
+## Review scope
 
-For code, verify the worktree against `review-inventory`. With a verified delta, review that range, open findings and affected callers. Without one, cover the full pinned direct-base diff. Attribute inherited issues to their layer in a stack.
+Use github-conversation and `$gh_llm_bin` (auto-collapse: $collapse_authors). Resume with `pr view --after <previous fetched_at>` when available. For notices alone, follow affected threads and unfinished requests, even on the same head.
 
-## Follow the change
+Verify the worktree against `review-inventory`. Review the verified delta, open findings and affected callers, or the full pinned direct-base diff without a verified delta. Attribute inherited problems to their layer. Skip formatting-only feedback, including on PR titles and descriptions.
 
-Follow changed behavior into unchanged callers. Separate regressions from pre-existing defects. Verify claims and memory against requirements, code and pinned dependencies. Consult `design-comparison.md` or `test-review.md` only for relevant questions. Stop when the evidence settles them.
-
-Use `review-workflow.md` for paired review, delegation, high-risk or disputed claims and child results. Otherwise handle focused changes yourself. Run `ci-refresh` alongside code review. Use `ci-followup.md` for failures or stale entries without waiting on pending jobs.
-
-## Before sending each finding
-
-Recheck the scenario on this head, including drafts and child advice. Where does this exact input come from? Trace it from an actual producer or a supported public use through existing checks to what the caller observes. A type annotation or a direct call to a helper with invented data cannot establish reachability.
-
-For a simplification, show today's maintenance cost and a smaller edit that preserves behavior. If the trigger or impact is speculative, drop the concern everywhere, including questions, test requests and P3 tips.
+Run `ci-refresh` alongside review. Use `ci-followup.md` for failures or stale entries without waiting for pending jobs. See `review-workflow.md` for delegation and child results.
 
 $publication
+
+When publication is enabled, submit and verify a GitHub PR review for any unanswered review request (direct, `/review` or manual), even on the same head with no new findings. The initial result, new findings and material changes to earlier advice or the verdict also require a review. Check `review-output.md` before staying silent.

@@ -581,6 +581,19 @@ def test_fetch_pr_reads_stack_and_base_from_rest(tmp_path, monkeypatch):
 
 
 @pytest.mark.anyio
+async def test_publication_verification_stops_on_new_skip_label(tmp_path, monkeypatch):
+    plugin = _plugin(tmp_path)
+    _stub_github(monkeypatch)
+    task = await plugin.prepare_task(_task(plugin, "opened", "head-b"), (), None)
+    verified = await plugin.review_verify_control(task, EmptyInput())
+    assert verified["source"]["head_sha"] == "head-b"
+    module = importlib.import_module("nyanpasu_github_reviewer.plugin")
+    monkeypatch.setattr(module, "_has_skip_review_label", lambda *_: True)
+    with pytest.raises(ValueError, match="skipped by label"):
+        await plugin.review_verify_control(task, EmptyInput())
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     "updates",
     [

@@ -65,11 +65,13 @@ from nyanpasu_github_reviewer.projection_runner import compare_projections, rend
 from nyanpasu_github_reviewer.prompt import (
     CI_NOTICE,
     INSTRUCTIONS_DIR,
+    ReviewMessage,
     build_ci_followup_instructions,
     build_review_instructions,
     build_review_prompt,
     cleanup_prompt,
     disclosure_footer,
+    disclosure_text,
     followup_notice,
     review_testing_instructions,
     review_trigger,
@@ -574,9 +576,16 @@ class GitHubReviewerPlugin:
                 self._root_tool_available,
             ),
             ToolSpec(
+                "review-message",
+                "Format body for gh-llm with this turn's disclosure and optional finding badge. Does not publish.",
+                ReviewMessage,
+                self.review_message_control,
+                self._root_tool_available,
+            ),
+            ToolSpec(
                 "review-dashboard",
-                "Create with complete data. Update with the observed revision, pinned inventory_id and changes "
-                "only (review-dashboard.md). Set preview=true to check before publishing.",
+                "Read with no arguments. Create with data or update with revision, inventory_id and changes. "
+                "The tool fills source and disclosure. Set preview=true to check before publishing.",
                 ProjectionBoardInput,
                 self.projection_board_control,
                 lambda task: (
@@ -601,8 +610,7 @@ class GitHubReviewerPlugin:
                 CodenipDispatchInput,
                 self.codenip_dispatch_control,
                 lambda task: (
-                    task.kind == "github_reviewer.codenip"
-                    and bool(task.metadata.get("inputs", {}).get("codenip_rules"))
+                    task.kind == "github_reviewer.codenip" and "codenip_rules" in task.metadata.get("inputs", {})
                 ),
             ),
         )
@@ -652,6 +660,10 @@ class GitHubReviewerPlugin:
     async def review_inventory_control(self, task: AgentTask, request: EmptyInput) -> dict:
         return await asyncio.to_thread(self._review_inventory, task)
 
+    async def review_message_control(self, task: AgentTask, request: ReviewMessage) -> dict:
+        assert task.execution is not None
+        return {"body": request.render(task.execution)}
+
     async def review_verify_control(self, task: AgentTask, request: EmptyInput) -> dict:
         return await asyncio.to_thread(self._verify_review, task)
 
@@ -668,6 +680,8 @@ class GitHubReviewerPlugin:
         config = self.config
         pr = PullRequestRef.model_validate(task.metadata["pull_request"])
         inventory = task.metadata["review_inventory"]
+        if request.data is None and request.changes is None:
+            return {"dashboard": read_review_dashboard(config, pr)}
         previous = {}
         if request.revision is not None:
             if request.inventory_id != inventory["inventory_id"]:
@@ -680,6 +694,8 @@ class GitHubReviewerPlugin:
         settings = config.repos[pr.repo].projections
         diagrams = selected_diagrams(request, results)
         fields = board_fields(request, review_source(inventory), previous, results)
+        assert task.execution is not None
+        fields["disclosure"] = disclosure_text(task.execution)
         preview = request.preview or not config.can_publish
         images = {}
         warnings = {}
@@ -691,16 +707,11 @@ class GitHubReviewerPlugin:
                     warnings[name] = str(exc)
                     logger.warning("Projection render {} for {}#{}: {}", name, pr.repo, pr.number, exc)
 
-        def verify() -> None:
-            self._verify_review(task)
-            if _has_skip_review_label(config, pr):
-                raise ValueError("review publication skipped by label")
-
         urls = {}
         if preview:
             urls = {name: f"{name}.png" for name in images}
         elif settings and settings.assets and images:
-            verify()
+            self._verify_review(task)
             for name, image in images.items():
                 if isinstance(settings.assets, AttachmentAssets):
                     try:
@@ -721,7 +732,7 @@ class GitHubReviewerPlugin:
         else:
             payload = fields if request.revision is None else board_patch(previous, fields)
             if not preview:
-                verify()
+                self._verify_review(task)
             result = apply_board(config, pr, request.revision, payload, preview=preview)
         if preview:
             result["published"] = False
@@ -774,6 +785,8 @@ class GitHubReviewerPlugin:
             raise ValueError(
                 "review range changed; do not publish or reuse this run's conclusions; start a new review run"
             )
+        if _has_skip_review_label(self.config, pr):
+            raise ValueError("review publication skipped by label")
         return {"source": review_source(current)}
 
     def _review_inventory(self, task: AgentTask) -> dict:

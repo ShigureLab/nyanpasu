@@ -74,6 +74,7 @@ def prepare_codenip(
         if pr_body is not None and not isinstance(pr_body, str):
             raise ValueError("inputs.pr_body must be the PR description as text")
         rules = _rule_index(skill)
+        rules.pop("DOC001", None)  # Leave Markdown line wrapping to formatters.
         inputs = {"codenip_rules": rules, "codenip_selection": None, "pr_body": pr_body}
         catalog = "\n".join(
             f"{identity} · {rule['title']} ({rule['scope']}): {rule['focus']}" for identity, rule in rules.items()

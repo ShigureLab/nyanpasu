@@ -223,7 +223,9 @@ async def test_stack_ranges_are_pinned_and_rechecked_before_publication(tmp_path
     )
     plugin.runtime = Mock(config=runtime)
     live = pr
-    monkeypatch.setattr(importlib.import_module("nyanpasu_github_reviewer.plugin"), "_fetch_pr", lambda *args: live)
+    module = importlib.import_module("nyanpasu_github_reviewer.plugin")
+    monkeypatch.setattr(module, "_fetch_pr", lambda *args: live)
+    monkeypatch.setattr(module, "_has_skip_review_label", lambda *args: False)
     assert (await plugin.review_verify_control(task, EmptyInput()))["source"] == review_source(inventory)
 
     # Advancing the direct base leaves the effective diff and its evidence intact.
@@ -376,6 +378,10 @@ def codenip_skill(tmp_path):
         "| [REF001 · Reuse an existing operation](rules/reuse-existing-operation/rule.md)"
         " | Cross-language | What existing operation does this repeat? |\n"
         "| [REF006 · Remove a discarded parameter](rules/remove-discarded-parameter/rule.md) | Cross-language | ... |\n"
+        "| [DOC001 · Keep Markdown paragraphs on one source line](rules/keep-markdown-paragraphs-on-one-line/rule.md)"
+        " | Markdown only | ... |\n"
+        "| [DOC003 · Isolate independent examples](rules/isolate-independent-documentation-examples/rule.md)"
+        " | Cross-language | ... |\n"
         "| [PR001 · Substantiate a behavior-preservation claim](rules/substantiate-a-pr-equivalence-claim/rule.md)"
         " | PR description + diff | ... |\n"
     )
@@ -462,7 +468,8 @@ async def test_review_inventory_bounds_children_without_placement_decisions(tmp_
         assert "[RULE_ID]" in coordinator.developer_instructions
         assert coordinator.developer_instructions.count(review_testing_instructions().strip()) == 1
         assert coordinator.execution is not None and coordinator.execution.model == "gpt-6.2-sol"
-        assert set(coordinator.metadata["inputs"]["codenip_rules"]) == {"PR001", "REF001", "REF006"}
+        assert set(coordinator.metadata["inputs"]["codenip_rules"]) == {"DOC003", "PR001", "REF001", "REF006"}
+        assert "DOC001" not in coordinator.prompt
         scope = await agent.control.dispatch(
             task.task_id, "inspect", {"task_id": coordinator.task_id, "input_keys": ["review_scope"]}
         )
@@ -491,6 +498,7 @@ async def test_review_inventory_bounds_children_without_placement_decisions(tmp_
             ({"rule_ids": ["REF001"] * 9}, "at most 8"),
             ({"rule_ids": ["REF001", "REF001"]}, "must be distinct"),
             ({"rule_ids": ["REF999"]}, "outside the frozen Codenip catalog"),
+            ({"rule_ids": ["DOC001"]}, "outside the frozen Codenip catalog"),
         ]:
             with pytest.raises(ValueError, match=error):
                 await agent.control.dispatch(coordinator.task_id, "codenip-dispatch", payload)
@@ -539,6 +547,8 @@ async def test_review_inventory_bounds_children_without_placement_decisions(tmp_
             "remaining": 0,
             "active_task_ids": [],
         }
+        # A catalog containing only the wrapping rule still allows an empty selection.
+        skill.write_text(next(line for line in skill.read_text().splitlines() if "[DOC001 " in line))
         no_match = await agent.create_subtask(
             task.task_id,
             SubtaskRequest(
@@ -549,6 +559,7 @@ async def test_review_inventory_bounds_children_without_placement_decisions(tmp_
             ),
         )
         await wait_status(agent, no_match.task_id, "running")
+        assert no_match.metadata["inputs"]["codenip_rules"] == {}
         empty = await agent.control.dispatch(no_match.task_id, "codenip-dispatch", {"rule_ids": []})
         assert empty == {"rule_ids": [], "total": 0, "remaining": 0, "active_task_ids": []}
         assert await agent.control.dispatch(no_match.task_id, "codenip-dispatch", {}) == empty

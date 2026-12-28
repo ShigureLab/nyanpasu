@@ -10,7 +10,8 @@ from gh_slate.codec.meta import MetaSnapshot
 from gh_slate.rendering.jinja import render_jinja
 from jsonschema import Draft202012Validator, ValidationError
 
-from nyanpasu_github_reviewer.prompt import TEMPLATES_DIR
+from nyanpasu.config import NyanpasuConfig
+from nyanpasu_github_reviewer.prompt import TEMPLATES_DIR, ReviewMessage, disclosure_footer
 
 REVIEW_URL = "https://github.com/redai-studio/Relax/pull/425#pullrequestreview-5466052458"
 
@@ -112,8 +113,8 @@ def test_review_focus_is_visible_between_summary_and_stages(report: dict) -> Non
     assert "#### 其他重点" not in output
 
     report.pop("review_focus")
-    with pytest.raises(ValidationError, match="review_focus"):
-        validator.validate(report)
+    validator.validate(report)
+    assert "### 审查重点" not in render(report)[0]
     report.update(status="reviewing")
     report["stages"]["general"]["status"] = "running"
     validator.validate(report)
@@ -188,12 +189,11 @@ def test_internal_change_keeps_its_focus_without_inventing_an_interface_or_archi
     report["review_focus"] = focus
     validator.validate(report)
     output, _ = render(report)
-    assert "#### 用户接口\n\n用户接口无变动。" in output
+    assert "#### 用户接口" not in output
     assert "#### 架构与模块关系" not in output
     assert "#### 其他重点\n\n- 写入失败时是否保留上一次的快照？" in output
-    for incomplete in ({"interfaces": {}, "similar_prs": []}, {"similar_prs": [], "other": focus["other"]}):
-        with pytest.raises(ValidationError):
-            validator.validate({**report, "review_focus": incomplete})
+    with pytest.raises(ValidationError, match="interfaces"):
+        validator.validate({**report, "review_focus": {"other": focus["other"]}})
 
 
 def test_similar_pr_links_and_relationships_appear_in_review_focus(report: dict) -> None:
@@ -223,8 +223,8 @@ def test_similar_pr_lookup_distinguishes_no_matches_from_incomplete(
     validator.validate(report)
     assert f"#### 相似 PR\n\n{notice}" in render(report)[0]
     del report["review_focus"]["similar_prs"]
-    with pytest.raises(ValidationError, match="similar_prs"):
-        validator.validate(report)
+    validator.validate(report)
+    assert "#### 相似 PR" not in render(report)[0]
 
 
 def test_production_suggestion_links_to_one_inline_discussion(report: dict) -> None:
@@ -361,3 +361,37 @@ def test_target_branch_preserves_complete_destination(report: dict) -> None:
     _, links = render(report, meta)
 
     assert ("https://github.com/redai-studio/Relax/tree/main", "main") in links
+
+
+def test_small_review_keeps_the_pinned_source_without_empty_sections(report: dict) -> None:
+    minimal: dict = {
+        "source": report["source"],
+        "disclosure": report["disclosure"],
+        "status": "approved",
+        "summary": "只删除了文档字符串后的空行。",
+        "findings": {},
+    }
+    validator = Draft202012Validator(json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
+    for board in (minimal, {**minimal, "review_focus": {"interfaces": {}}}):
+        validator.validate(board)
+        text, _ = render(board)
+        assert "✅ 已通过" in text and minimal["summary"] in text
+        assert minimal["source"]["head_sha"] in text and "Powered by" in text
+        for label in ("审查重点", "相似 PR", "审查阶段", "审查发现"):
+            assert label not in text
+    finding = dict(report["findings"]["F1"], status="unresolved")
+    with pytest.raises(ValidationError):
+        validator.validate({**minimal, "findings": {"F1": finding}})
+    with pytest.raises(ValidationError):
+        validator.validate({**minimal, "status": "changes_requested"})
+
+
+@pytest.mark.parametrize("priority", ["P1", "P2", "P3"])
+def test_message_uses_the_same_badge_as_the_dashboard(report: dict, priority: str) -> None:
+    runtime = NyanpasuConfig().resolve_execution()
+    report["findings"]["F1"].update(priority=priority)
+    msg = ReviewMessage.model_validate({"body": "原因。", "finding": {"priority": priority, "title": "调用会失败"}})
+    badge, rest = msg.render(runtime).split(" **", 1)
+    assert badge.startswith("<picture>") and badge in render(report)[0]
+    assert rest == f"{priority} · 调用会失败**\n\n原因。\n\n{disclosure_footer(runtime)}"
+    assert ReviewMessage(body="可以合入。").render(runtime) == f"可以合入。\n\n{disclosure_footer(runtime)}"
