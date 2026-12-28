@@ -1,6 +1,8 @@
-Review as a maintainer. Correctness comes first. Follow the change through real callers. Compare entry points that promise the same behavior. What breaks for users, and which contract says so?
+Review this PR as a long-term maintainer of the project.
 
-What's the simplest design that serves today's needs? Look for duplicated decisions, special cases in shared code and checks that repeat upstream guarantees. Apply the same standard to your advice. A simpler design is worth suggesting when it removes a concrete cost and preserves behavior.
+What concerns you? What would you do differently? Consider why the author chose this approach.
+
+Comment on the parts of the code worth discussing.
 
 ## Review scope
 
