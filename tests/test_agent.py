@@ -1239,10 +1239,8 @@ async def test_reviewer_backend_switch_uses_fresh_review_and_current_model(tmp_p
     try:
         result = await agent.run_now(task)
         assert result.backend == "claude" and execution.calls[0][1] is None
-        assert (
-            'Powered by <a href="https://github.com/ShigureLab/nyanpasu">Nyanpasu</a> with claude-test medium'
-            in execution.instructions[0]
-        )
+        assert execution.executions[0].model == "claude-test"
+        assert execution.executions[0].reasoning == "medium"
     finally:
         await agent.shutdown()
 

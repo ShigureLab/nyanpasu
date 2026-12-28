@@ -40,10 +40,16 @@ from nyanpasu_github_reviewer.codenip import (
     codenip_rule_request,
     prepare_codenip,
 )
+from nyanpasu_github_reviewer.dashboard import (
+    DashboardInput,
+    apply_board,
+    board_fields,
+    board_patch,
+    interface_groups,
+)
 from nyanpasu_github_reviewer.events import event_dedupe_key, mentions_login, parse_github_event
 from nyanpasu_github_reviewer.memory_evidence import automated_contribution, fetch_review_feedback, review_participation
 from nyanpasu_github_reviewer.models import (
-    AttachmentAssets,
     GitHubReviewerConfig,
     PullRequestRef,
     ReviewAction,
@@ -51,17 +57,6 @@ from nyanpasu_github_reviewer.models import (
     ReviewTrigger,
 )
 from nyanpasu_github_reviewer.poller import GitHubEventsPoller
-from nyanpasu_github_reviewer.projection_dashboard import (
-    ProjectionBoardInput,
-    apply_board,
-    board_fields,
-    board_patch,
-    interface_groups,
-    publish_attachment,
-    publish_image,
-    selected_diagrams,
-)
-from nyanpasu_github_reviewer.projection_runner import compare_projections, render_diagram
 from nyanpasu_github_reviewer.prompt import (
     CI_NOTICE,
     INSTRUCTIONS_DIR,
@@ -584,16 +579,15 @@ class GitHubReviewerPlugin:
             ),
             ToolSpec(
                 "review-dashboard",
-                "Read with no arguments. Create with data or update with revision, inventory_id and changes. "
-                "The tool fills source and disclosure. Set preview=true to check before publishing.",
-                ProjectionBoardInput,
-                self.projection_board_control,
+                "Read with no arguments. Create with data or update with the observed revision, current inventory_id "
+                "and changes. Source and disclosure are automatic. Set preview=true for a dry run.",
+                DashboardInput,
+                self.review_dashboard_control,
                 lambda task: (
                     self._root_tool_available(task)
                     and "review_inventory" in task.metadata
                     and "ci_snapshot" not in task.metadata
                 ),
-                response_timeout=900,  # Cold Chromium renders can take over a minute each.
             ),
             ToolSpec(
                 "ci-refresh",
@@ -667,15 +661,15 @@ class GitHubReviewerPlugin:
     async def review_verify_control(self, task: AgentTask, request: EmptyInput) -> dict:
         return await asyncio.to_thread(self._verify_review, task)
 
-    async def projection_board_control(self, task: AgentTask, request: ProjectionBoardInput) -> dict:
-        write = asyncio.create_task(asyncio.to_thread(self._projection_board, task, request))
+    async def review_dashboard_control(self, task: AgentTask, request: DashboardInput) -> dict:
+        write = asyncio.create_task(asyncio.to_thread(self._review_dashboard, task, request))
         try:
             return await asyncio.shield(write)
         except asyncio.CancelledError:
             await write
             raise
 
-    def _projection_board(self, task: AgentTask, request: ProjectionBoardInput) -> dict:
+    def _review_dashboard(self, task: AgentTask, request: DashboardInput) -> dict:
         assert self.config is not None
         config = self.config
         pr = PullRequestRef.model_validate(task.metadata["pull_request"])
@@ -690,42 +684,10 @@ class GitHubReviewerPlugin:
             if dashboard is None or dashboard["revision"] != request.revision:
                 raise ValueError("dashboard revision changed or missing. Read the current dashboard before updating.")
             previous = dashboard["data"]
-        results = task.metadata.get("review_projections", {})
-        settings = config.repos[pr.repo].projections
-        diagrams = selected_diagrams(request, results)
-        fields = board_fields(request, review_source(inventory), previous, results)
+        fields = board_fields(request, review_source(inventory), previous)
         assert task.execution is not None
         fields["disclosure"] = disclosure_text(task.execution)
         preview = request.preview or not config.can_publish
-        images = {}
-        warnings = {}
-        if preview or (settings and settings.assets):
-            for name, comparison in diagrams.items():
-                try:
-                    images[name] = render_diagram(comparison)
-                except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-                    warnings[name] = str(exc)
-                    logger.warning("Projection render {} for {}#{}: {}", name, pr.repo, pr.number, exc)
-
-        urls = {}
-        if preview:
-            urls = {name: f"{name}.png" for name in images}
-        elif settings and settings.assets and images:
-            self._verify_review(task)
-            for name, image in images.items():
-                if isinstance(settings.assets, AttachmentAssets):
-                    try:
-                        urls[name] = publish_attachment(pr, image, config.gh_env, settings.assets.restricted_fallback)
-                    except (OSError, ValueError, GitHubCommandError, subprocess.TimeoutExpired) as exc:
-                        warnings[name] = exc.stderr.strip() if isinstance(exc, GitHubCommandError) else str(exc)
-                        logger.warning(
-                            "Projection attachment {} for {}#{}: {}", name, pr.repo, pr.number, warnings[name]
-                        )
-                else:
-                    urls[name] = publish_image(settings.assets, pr.repo, inventory, name, image, config.gh_env)
-        for name, url in urls.items():
-            fields["review_focus"]["architecture_projections"][name]["image"] = url
-
         if not config.can_publish and request.revision is None:
             # Read-only reviews can render a portable draft without a GitHub controller.
             result = {"data": fields}
@@ -736,7 +698,6 @@ class GitHubReviewerPlugin:
             result = apply_board(config, pr, request.revision, payload, preview=preview)
         if preview:
             result["published"] = False
-            result["preview_assets"] = {urls[name]: str(image) for name, image in images.items()}
         else:
             logger.info(
                 "Review dashboard task_id={} pr={} mode={} action={} revision={}",
@@ -746,8 +707,6 @@ class GitHubReviewerPlugin:
                 result["action"],
                 result["revision"],
             )
-        if warnings:
-            result["attachment_warnings"] = warnings
         return result
 
     async def ci_refresh_control(self, task: AgentTask, request: EmptyInput) -> dict:
@@ -799,10 +758,7 @@ class GitHubReviewerPlugin:
             self.state_store.update_task_input(task)
         if "base_ref" not in inventory:
             raise ValueError("review inventory predates range tracking; start a new review run")
-        response = {"inventory": inventory, "source": review_source(inventory)}
-        if "review_projections" in task.metadata:
-            response["projections"] = task.metadata["review_projections"]
-        return response
+        return {"inventory": inventory, "source": review_source(inventory)}
 
     async def prepare_task(
         self, task: AgentTask, coalesced: tuple[AgentTask, ...], context: AgentContext | None
@@ -944,8 +900,8 @@ class GitHubReviewerPlugin:
             )
         workspace = self._workspace_for_pr(pr)
         assert task.execution is not None
-        footer = "\n" + disclosure_footer(task.execution) if self.config.can_publish else ""
         if triggers and all(trigger.kind == "ci_changed" for trigger in triggers):
+            footer = "\n" + disclosure_footer(task.execution) if self.config.can_publish else ""
             snapshot = ci_snapshot_data(fetch_ci_snapshot(self.config, pr))
             metadata["ci_snapshot"] = snapshot
             return task.model_copy(
@@ -968,26 +924,17 @@ class GitHubReviewerPlugin:
             self.runtime.config, task.model_copy(update={"workspace": workspace, "metadata": metadata})
         )
         metadata["review_inventory"] = inventory
-        metadata.pop("review_projections", None)
         metadata.pop("review_scope", None)
         review_delta = None
-        previous_projections = False
         rebuild_interfaces = False
         if workspace is not None and (context is not None or any(t.kind != "pull_request_opened" for t in triggers)):
             try:
                 dashboard = read_review_dashboard(self.config, pr)
             except (OSError, subprocess.TimeoutExpired, GitHubCommandError, ValueError):
-                previous_projections = True  # A stale projection may still need clearing.
                 logger.warning("Review dashboard unavailable for {}; using the full pinned diff", pr.key)
             else:
                 if dashboard is not None:
-                    focus = dashboard["data"].get("review_focus", {})
-                    interfaces = interface_groups(focus)
-                    rebuild_interfaces = interfaces is None
-                    previous_projections = bool(focus.get("architecture_projections")) or (
-                        interfaces is not None
-                        and any("projection" in row for group in interfaces.values() for row in group.values())
-                    )
+                    rebuild_interfaces = interface_groups(dashboard["data"].get("review_focus", {})) is None
                     review_delta = build_review_delta(workspace.local_path, inventory, dashboard["data"])
         reviewed_head = review_delta["previous_source"]["head_sha"] if review_delta else None
         if any(t.kind == "reviewer_perspective" for t in triggers):
@@ -1001,11 +948,6 @@ class GitHubReviewerPlugin:
         if workspace is not None and task.memory.read_domains:
             paths = [item["path"] for item in inventory["files"]]
             metadata["memory_query"] += "\n" + diff_query(workspace.local_path, inventory, paths, start)
-        settings = self.config.repos[pr.repo].projections
-        if settings and workspace:
-            results = compare_projections(settings, pr.repo, workspace.local_path, inventory, self.runtime.config)
-            if previous_projections or any(result["status"] != "unmatched" for result in results.values()):
-                metadata["review_projections"] = results
         prompt = build_review_prompt(
             self.config,
             pr,
@@ -1025,7 +967,7 @@ class GitHubReviewerPlugin:
             update={
                 "workspace": workspace,
                 "steer_key": _review_steer_key(pr),
-                "developer_instructions": build_review_instructions(self.config, pr) + footer,
+                "developer_instructions": build_review_instructions(self.config, pr),
                 "instruction_docs": instruction_documents_for_repo(
                     repo=pr.repo,
                     plugin_instruction_docs=self.config.instruction_docs,

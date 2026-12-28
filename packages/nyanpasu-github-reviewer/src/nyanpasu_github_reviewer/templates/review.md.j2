@@ -13,48 +13,40 @@
 
 {{ data.summary | md_body }}
 
-{% if data.review_focus is defined and (data.review_focus.interfaces or data.review_focus.architecture is defined or (data.review_focus.architecture_projections is defined and data.review_focus.architecture_projections) or data.review_focus.other is defined or data.review_focus.similar_prs is defined) -%}
+{% set focus = data.review_focus if data.review_focus is defined else {} -%}
+{% set interfaces = focus.interfaces if focus.interfaces is defined else {} -%}
+{% if interfaces or focus.architecture is defined or focus.architecture_diagram is defined or focus.other is defined or focus.similar_prs is defined -%}
 ### 审查重点
 
-{% if data.review_focus.interfaces -%}
+{% if interfaces -%}
 #### 用户接口
 
-{% for kind, label in [("cli", "CLI 选项变更"), ("env", "环境变量变更"), ("commands", "CLI 命令变更"), ("config", "配置项变更"), ("api", "公开 API 变更"), ("http", "HTTP 接口变更"), ("formats", "公开数据格式变更"), ("ui", "界面入口变更")] if kind in data.review_focus.interfaces -%}
+{% for kind, label in [("cli", "CLI 选项变更"), ("env", "环境变量变更"), ("commands", "CLI 命令变更"), ("config", "配置项变更"), ("api", "公开 API 变更"), ("http", "HTTP 接口变更"), ("formats", "公开数据格式变更"), ("ui", "界面入口变更")] if kind in interfaces -%}
 - {{ label }}：
-{% for name, entry in data.review_focus.interfaces[kind] | dictsort_natural %}  - {{ name | md_code }}：{{ entry.change }} {{ "依据" | md_link(entry.url) }}
+{% for name, entry in interfaces[kind] | dictsort_natural %}  - {{ name | md_code }}：{{ entry.change }} {{ "依据" | md_link(entry.url) }}
 {% endfor -%}
 {% endfor %}
 {% endif -%}
-{% for key, label in [("architecture", "架构与模块关系"), ("other", "其他重点")] if key in data.review_focus or (key == "architecture" and data.review_focus.architecture_projections is defined and data.review_focus.architecture_projections) -%}
+{% for key, label in [("architecture", "架构与模块关系"), ("other", "其他重点")] if key in focus or (key == "architecture" and focus.architecture_diagram is defined) -%}
 #### {{ label }}
 
-{% if key == "architecture" and data.review_focus.architecture_diagram is defined -%}
-{{ data.review_focus.architecture_diagram | md_codeblock("mermaid") }}
+{% if key == "architecture" and focus.architecture_diagram is defined -%}
+{{ focus.architecture_diagram | md_codeblock("mermaid") }}
 
 {% endif -%}
-{% if key == "architecture" and data.review_focus.architecture_projections is defined and data.review_focus.architecture_projections -%}
-{% for id, graph in data.review_focus.architecture_projections | dictsort_natural -%}
-- {{ graph.summary | md_body }}
-
-{% if graph.image is defined -%}
-<img src="{{ graph.image }}" alt="{{ id }}">
-
-{% endif -%}
-{% endfor -%}
-{% endif -%}
-{% for point in (data.review_focus[key] if key in data.review_focus else []) -%}
+{% for point in (focus[key] if key in focus else []) -%}
 - {% for part in (point.parts if point.parts is defined else [point]) -%}
 {{ part.label | md_link(part.url) if part.url is defined else part | md_body }}
 {%- endfor %}
 {% endfor %}
 {% endfor -%}
-{% if data.review_focus.similar_prs is defined -%}
+{% if focus.similar_prs is defined -%}
 #### 相似 PR
 
-{% if data.review_focus.similar_prs is none -%}
+{% if focus.similar_prs is none -%}
 尚未完成相似 PR 检索。
 {% else -%}
-{% for pr in data.review_focus.similar_prs -%}
+{% for pr in focus.similar_prs -%}
 - {{ pr.url | md_link(pr.url) }} · {{ pr.relationship | md_body }}
 {% else -%}
 未找到相似 PR。

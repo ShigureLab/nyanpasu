@@ -60,76 +60,6 @@ Configure `tasks.kinds."github_reviewer.correctness-review".execution` to enable
 
 For a new or changed review range, the parent is instructed to start one independent correctness check and examine the scope of the change before reading its result. Both use the same pinned head and verified starting revision. The parent checks the evidence and publishes the combined review. CI-only events and follow-ups on an already verified head skip the pair. The Nyanpasu session tree shows the child as **Correctness review**.
 
-## GitHub Next Projections
-
-The parent reviewer can add a repository's structural comparisons to the existing review dashboard. A graph appears under **审查重点 → 架构与模块关系**. Public declaration changes appear under **用户接口**, with source links at the head for additions and modifications and at the merge base for removals. The parent can explain a graph in one sentence. Mermaid and manually reviewed interfaces remain available alongside it.
-
-1. Install the Projections CLI on the service `PATH`. Architecture animations also need a sandboxed headless browser and FFmpeg. See the [runtime dependencies, container setup and verification commands](../../DEPENDENCIES/projections.md).
-2. For repository-specific projections, copy the maintainer-reviewed [.github/projections bundle](examples/relax/.github/projections) to a dedicated directory such as `/srv/trusted/relax/.github/projections`. Mount it read-only in the service. Install updated bundles from reviewed maintainer revisions. The same snapshot supplies the definition and executable code for both sides. Forks can change the input source files. Their projection definitions and preparation scripts do not enter this bundle.
-3. Merge the [per-repository TOML example](examples/relax/reviewer.toml) into the service configuration. Set the actual repository checkout, trusted bundle directory, and image publication settings. Each ID selects a definition in the bundle or a packaged Python graph. Its `paths` are repository-relative shell patterns matched against the full PR inventory, including both sides of a rename. Include all extraction inputs. Enable `trust` for reviewed external `access: "files"` extractors that read source as data. The first version supports file analysis without preparing a PR toolchain.
-4. For GitHub.com attachments, use `backend = "github-attachments"` as shown in the example. The reviewer uses its existing GitHub user token and uploads to the first suitable destination: the PR's base repository, a writable fork in its network, or a writable repository owned by the reviewer. The dashboard always stays on the original PR. Public PRs use public destinations. For a private or internal PR, explicitly name a same-visibility `restricted_fallback = "OWNER/REPO"` with the appropriate audience before publishing outside the base repository. The uploader reuses the URL for the same render and destination on retries. If upload fails, the dashboard keeps the architecture summary and the control response includes `attachment_warnings`.
-5. Alternatively, set `repository` and `branch` in `projections.assets` to publish commit-pinned files in an approved public asset repository. That branch must exist and allow Contents writes from the reviewer.
-
-The reviewer prepares each relevant comparison from the inventory's `merge_base_sha..head_sha`. The cache under `<state_dir>/projections` includes both revisions, the projection settings, the trusted bundle content, and CLI version. `comparison.json` holds the full evidence. `review-inventory` reports each configured projection as `changed`, `empty`, `unmatched`, or `failed`, with an error for failures. Later events retry failures.
-
-The parent chooses which architecture changes to show from each changed projection's `candidates`. On every `review-dashboard` preview or apply, pass the complete selection in `summaries`, for example `{"session-release": "Session cleanup now closes the router binding while the worker remains active."}`. Use the candidate IDs from the current inventory. Entries with a `diagram` render on demand and reuse the cached image. Other selected entries display only the supplied sentence. Omitting `summaries` or passing `{}` clears the previous selection. Public interface projections still refresh automatically. The action uses the observed board revision and rechecks the current inventory and skip label before writing.
-
-With `dry_run = true` or `post_reviews = false`, the same action returns local board data and a `preview_assets` map. Copy those files alongside the result of `gh-slate render nyanpasu-review --config /path/to/boards.toml --profile review --data board.json` to view the animation. Both external writes are disabled in these modes. Omitting the optional `assets` section allows text-only publication with a local image preview.
-
-### Python architecture
-
-The reviewer ships [two Python graphs](src/nyanpasu_github_reviewer/python_graph.py). Enable either or both in an existing repository's settings. This example covers a package installed from `src/`.
-
-```toml
-[plugins.settings.github_reviewer.repos."YOUR-ORG/YOUR-REPO".projections]
-python_roots = ["src"]
-python_ignore = ["myapp.logging_utils"]
-enabled = [
-  { id = "python-imports", section = "architecture", paths = ["src/*.py"] },
-  { id = "python-calls", section = "architecture", paths = ["src/*.py"] },
-]
-```
-
-- `python-imports` tracks internal module imports across package boundaries, including relative imports and aliases. Top-level modules are separate nodes.
-- `python-calls` tracks direct calls to imported top-level functions and inheritance from imported classes across modules, including within a package. It resolves named and qualified imports against declarations in the same revision. Dynamic dispatch, re-exports, star imports and calls inside comprehensions or lambdas are outside its scope.
-
-Both graphs parse source with the Python standard library. `paths` also limits which files supply nodes on both sides. Here `*` matches across directory separators. Set `python_roots` to the directories on the project's import path (default `["."]`). `python_ignore` matches dotted module names with shell patterns. The graphs skip `if TYPE_CHECKING:` bodies. Each changed relationship carries source evidence in `comparison.json`. Moving a line or adding an isolated declaration produces no candidate.
-
-Each connected group of added and removed relationships gets its own candidate ID. Callers of the same function appear together. Unchanged links within a group provide context. To keep the picture readable, only groups of 3–8 nodes with at most 10 links across both revisions offer an animation. Single pairs and larger groups are available as text.
-
-For these packaged IDs alone, omit `definitions` and `trust`. A same-named definition in the configured external bundle takes precedence and follows the external trust setting. The [Relax configuration](examples/relax/reviewer.toml) combines the packaged graphs with its Session, CLI and environment projections.
-
-### User interfaces
-
-Set `section` to the dashboard group for the declarations your repository exposes. Each interface projection produces text entries and runs without a browser or asset repository.
-
-| Section    | Public declaration                                          |
-| ---------- | ----------------------------------------------------------- |
-| `cli`      | Option such as `--config`                                   |
-| `env`      | Registered environment variable                             |
-| `commands` | Command invocation, including the executable and subcommand |
-| `config`   | User-settable configuration key, qualified by its section   |
-| `api`      | Exported symbol, qualified by its public module or type     |
-| `http`     | HTTP method and route                                       |
-| `formats`  | Public file or wire-format declaration                      |
-| `ui`       | User-accessible screen or navigation entry                  |
-
-Use an existing file-based extractor or install a trusted repository-specific one. The entity's `label` supplies the exact public name, its `data` holds the caller-visible fields to compare, and its `evidence` names a repository-relative source file and optional line. Use distinct public names in each group. Set `entity_kinds` to the extractor's public entity kinds when it also emits implementation details. Without a filter, all entities are included. Changes confined to relationships or filtered kinds produce no interface rows.
-
-- The [Nyanpasu commands configuration](examples/nyanpasu/reviewer.toml) uses the [Typer extractor](examples/nyanpasu/.github/projections/commands/extract.py) to read the installed console-script name and directly decorated, visible top-level command names. It covers command registration and naming. The [PR #20 replay](examples/nyanpasu/replay/dashboard.md) shows the added `nyanpasu subtask` command.
-- For a repository with an OpenAPI document, copy the [HTTP configuration](examples/openapi/reviewer.toml) and [definition](examples/openapi/.github/projections/http-routes.json). Set both file paths to the public specification. The built-in `openapi-spec` extractor runs with the default trust setting. Selecting `operation` includes routes and their declared signatures. Shared schema changes can be reviewed separately.
-- The [Relax configuration](examples/relax/reviewer.toml) selects its CLI and environment registries. Other groups use the same declaration contract when a repository supplies a matching projection.
-
-### Relax #961 replay
-
-The [rendered dashboard](examples/relax/replay/dashboard.md) and [animated PNG](examples/relax/replay/session-release.png) use the squash commit `08fddfb07ac564f87c3d6a3391955f063bd003b0` and its parent `3ae53d814f0470fb8198df52eca3d36d6ff4632c`. The replay uses the same pinned inventory, projection runner, dashboard merge and gh-slate profile as an open PR.
-
-- `session-release` walks the cleanup method and the reachable methods on the known backend adapter. The graph shows statically recognized calls and HTTP endpoint expressions. It has seven changes in two steps for this PR.
-- `relax-cli` compares literal flag registrations, aliases, explicit argparse fields, `reset_arg` defaults and simple named flag wrappers in `relax/utils/arguments.py`. A known existing action keeps its other fields when reset. For inherited actions the source only specifies the reset default and the fallback registration. Dynamic option injection, upstream defaults and runtime expression values are outside this static view.
-- `relax-env` reads the name, type, default and Ray propagation setting from `Envs` registrations. It reports changes to the registry. Public support or migration claims need separate evidence. Extraction does not read the values of the registered variables from the host environment.
-
-Run `uv run pytest packages/nyanpasu-github-reviewer/tests/test_projections.py` with the CLI on PATH for the four-push regression. It uses real Git and Projections and substitutes only the browser rendering step and external services. The linked #961 preview used Chromium and FFmpeg.
-
 ## Review flow
 
 The [main reviewer](src/nyanpasu_github_reviewer/instructions/reviewer.md) checks correctness first, following real callers and comparing entry points with the same contract. Design advice should address a current cost and preserve behavior. The [delegation guide](src/nyanpasu_github_reviewer/instructions/review-workflow.md) covers paired review, specialist questions and resuming work.
@@ -138,7 +68,7 @@ Use `review-message` with `body` to prepare a review or reply. For an inline iss
 
 The [publication guide](src/nyanpasu_github_reviewer/instructions/review-output.md) covers notifications, threads, severity and submission. The [dashboard guide](src/nyanpasu_github_reviewer/instructions/review-dashboard.md) covers progress and what readers should inspect. A [CI follow-up](src/nyanpasu_github_reviewer/instructions/ci-followup.md) uses the same label and publication boundaries and handles only CI. Mixed events retain the full code review scope.
 
-A fresh review receives the PR, target head, branches and worktree. A verified continuation can receive just the diff range and open findings, or only the triggering notices on the same head. Human requests keep their full text and links. When publication is enabled the plugin supplies the disclosure footer in the developer instructions from the current task's resolved model and reasoning settings.
+A fresh review receives the PR, target head, branches and worktree. A verified continuation can receive just the diff range and open findings, or only the triggering notices on the same head. Human requests keep their full text and links.
 
 PR discussion polling combines the issue timeline with the PR review comments endpoint, which supplies inline comments and replies missing from the issue timeline. Both sources share the existing cursor and event journal; webhook and poll deliveries of the same comment version are deduplicated.
 
@@ -258,7 +188,7 @@ GH_TOKEN = { cmd = ["gh", "auth", "token", "--hostname", "github.com", "--user",
 github_login = "your-bot-login"
 ```
 
-Use `review-dashboard` without arguments to read the verified board. Use the same tool to preview or publish changes, including in repositories without projections. The service uses the bundled [profile](src/nyanpasu_github_reviewer/templates/boards.toml), [template](src/nyanpasu_github_reviewer/templates/review.md.j2) and [schema](src/nyanpasu_github_reviewer/templates/review.schema.json). Create with [review data](src/nyanpasu_github_reviewer/templates/review.example.json). A small PR may need only `{"data":{"status":"approved","summary":"Removed blank lines after docstrings."}}`. The service fills the source and disclosure and starts with empty findings when omitted. For updates, pass the observed revision, pinned inventory ID and only the changed fields.
+Use `review-dashboard` without arguments to read the verified board. Use the same tool to preview or publish changes. The service uses the bundled [profile](src/nyanpasu_github_reviewer/templates/boards.toml), [template](src/nyanpasu_github_reviewer/templates/review.md.j2) and [schema](src/nyanpasu_github_reviewer/templates/review.schema.json). Create with [review data](src/nyanpasu_github_reviewer/templates/review.example.json). A small PR may need only `{"data":{"status":"approved","summary":"Removed blank lines after docstrings."}}`. The service fills the source and disclosure and starts with empty findings when omitted. For updates, pass the observed revision, pinned inventory ID and only the changed fields.
 
 ```json
 {
@@ -276,11 +206,13 @@ This preserves F5’s discussion and clears the optional test suggestions. Suppl
 
 The service reads the verified slate and sends RFC 6902 operations to gh-slate with `--patch` and `--if-revision`. gh-slate validates the profile and size limits and verifies the written comment. Set `preview` to true to inspect the diff without publishing. A conflict requires a fresh read. Dedicated CI follow-ups update only CI and preserve the reviewed source and embedded definition. Restart the service after upgrading the reviewer package.
 
-The template uses gh-slate's `dictsort_natural` filter to display finding IDs in numeric order (`F1`, `F2`, …, `F10`) without changing IDs or canonical thread links, and `md_body` to render dynamic bare HTTP(S) links in summaries, explanations, and evidence. Body links preserve their display text, query, and fragment. Surrounding prose stays escaped, and text in matching backticks stays literal. Finding and rule links use `md_link`, and file paths use `md_code`.
+Include `review_focus` only where it helps. Use `interfaces` for public changes with their exact names, impact and source. For module relationships, supply raw Mermaid in `architecture_diagram`. The template adds the code fence. No other focus fields are required.
 
-Each `review_focus.architecture` or `review_focus.other` point can be plain text or an object with ordered `parts`. For named links, interleave text and `{"label": "…", "url": "…"}` objects as in the bundled example. The template joins parts without adding spaces and renders links with `md_link`. Convert inline Markdown links to parts when updating a dashboard.
+```json
+{ "review_focus": { "architecture_diagram": "flowchart LR\n  Watcher --> Store" } }
+```
 
-The dashboard has Chinese headings and shows the analyzed head SHA, review status, change summary, **审查重点** with changed public entry points grouped by kind, one named CLI option, environment variable or other public interface per bullet with its caller impact and source, the main changes in how modules interact (with a projection or Mermaid diagram when useful), similar PRs with one sentence per verified relationship, and other PR-specific concerns, general/deep stages, and findings with priority, resolution status, canonical thread links, and optional rule-source links. Pending findings appear in an expanded table; resolved and superseded findings remain in a collapsed table. The five columns show the stable finding ID, severity badge, linked title with optional metadata, resolution status, and rule source. Severity cells contain the badge without a repeated priority label. Badge dimensions are fixed, and ID/status cells do not wrap. The head SHA is plain text so GitHub can link the commit automatically. Dashboard and review comments use the same 62×18 `<picture>` markup from the template, with SVG sources for dark and light themes. Summaries and finding titles follow `review_language`. The statuses are `not_reviewed`, `reviewing`, `preliminary`, `approved`, `changes_requested`, `comment`, and `incomplete`. `preliminary` delivers completed general results while deep work remains pending or running; an unfinished review never displays approval. Focus and stage details are optional. The service retires the progress table at completion. An explicit pending, running or incomplete stage prevents finishing the review. The disclosure text comes from the current turn's model declaration; the Nyanpasu name links to the project repository in both review/comment and dashboard footers. Detailed findings remain in their threads.
+For written notes, `architecture` and `other` accept text or ordered `parts` with named links as in the example. A review update clears obsolete generated images and interface entries while preserving manual entries. Completed reviews retire progress stages and keep the original discussion links. Resolve pending, running or incomplete stages before finishing.
 
 The optional **CI 异常** table appears only while current failures exist. It shows their check version, job links, cause or uncertainty, evidence, and next steps. CI has its own source SHA and execution identities; adding, updating, or removing the section leaves existing review conclusions and coverage intact. No failures means no CI section, including after recovery or replacement by a new commit. If CI fails before a review dashboard exists, a `not_reviewed` dashboard records only the observed head/base and pending stages; it cannot claim coverage, findings, or approval. A later code review supplies the full pinned inventory. Recovery removes the CI section without deleting the review dashboard.
 

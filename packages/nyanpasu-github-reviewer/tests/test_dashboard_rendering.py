@@ -145,9 +145,11 @@ def test_architecture_diagram_renders_above_its_review_notes(report: dict) -> No
     output, _ = render(report)
     assert f"#### 架构与模块关系\n\n```mermaid\n{focus['architecture_diagram']}\n```\n\n- " in output
 
-    del focus["architecture"]
-    with pytest.raises(ValidationError, match="architecture"):
-        validator.validate(report)
+    report["review_focus"] = {"architecture_diagram": focus["architecture_diagram"]}
+    validator.validate(report)
+    output, _ = render(report)
+    assert f"#### 架构与模块关系\n\n```mermaid\n{focus['architecture_diagram']}\n```" in output
+    assert "#### 用户接口" not in output and "#### 相似 PR" not in output
 
 
 @pytest.mark.parametrize("section", ["architecture", "other"])
@@ -185,15 +187,13 @@ def test_focus_rejects_inline_markdown_and_incomplete_named_links(report: dict) 
 
 def test_internal_change_keeps_its_focus_without_inventing_an_interface_or_architecture_change(report: dict) -> None:
     validator = Draft202012Validator(json.loads((TEMPLATES_DIR / "review.schema.json").read_text()))
-    focus = {"interfaces": {}, "similar_prs": [], "other": ["写入失败时是否保留上一次的快照？"]}
+    focus = {"other": ["写入失败时是否保留上一次的快照？"]}
     report["review_focus"] = focus
     validator.validate(report)
     output, _ = render(report)
     assert "#### 用户接口" not in output
     assert "#### 架构与模块关系" not in output
     assert "#### 其他重点\n\n- 写入失败时是否保留上一次的快照？" in output
-    with pytest.raises(ValidationError, match="interfaces"):
-        validator.validate({**report, "review_focus": {"other": focus["other"]}})
 
 
 def test_similar_pr_links_and_relationships_appear_in_review_focus(report: dict) -> None:

@@ -30,11 +30,10 @@
     "review_focus": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["interfaces"],
       "properties": {
         "interfaces": {
           "type": "object",
-          "description": "Changed public entry points grouped by kind and exact name. Use {} when none changed.",
+          "description": "Changed public entry points grouped by kind and exact name.",
           "additionalProperties": false,
           "properties": {
             "cli": {
@@ -54,21 +53,6 @@
           }
         },
         "architecture": { "$ref": "#/$defs/focusItems", "minItems": 1 },
-        "architecture_projections": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["summary"],
-            "properties": {
-              "summary": { "type": "string", "pattern": "\\S" },
-              "image": {
-                "type": "string",
-                "pattern": "^(?:https://raw\\.githubusercontent\\.com/[A-Za-z0-9_./-]+/)?[A-Za-z0-9_-]+\\.png$|^https://github\\.com/user-attachments/assets/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
-              }
-            }
-          }
-        },
         "architecture_diagram": { "type": "string", "pattern": "\\S" },
         "similar_prs": {
           "type": ["array", "null"],
@@ -87,8 +71,7 @@
           }
         },
         "other": { "$ref": "#/$defs/focusItems", "minItems": 1 }
-      },
-      "dependentRequired": { "architecture_diagram": ["architecture"] }
+      }
     },
     "stages": {
       "type": "object",
@@ -249,7 +232,6 @@
         "additionalProperties": false,
         "required": ["change", "url"],
         "properties": {
-          "projection": { "type": "string", "minLength": 1 },
           "change": { "type": "string", "pattern": "^[^\\r\\n]*\\S[^\\r\\n]*$" },
           "url": { "type": "string", "pattern": "^https?://[^\\s]+$" }
         }
