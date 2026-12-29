@@ -41,9 +41,9 @@ base_branches = ["main"]
 
 The reviewer includes its role and publication rules by default. The selected CLI discovers project conventions in the review workspace. Keep trusted reviewer policy separate from files that a PR can change.
 
-Route reviews with `tasks.kinds."github_reviewer.review".execution` and configure the named backend under `backends.<name>`; see [runtime configuration](../../README.md#runtime-configuration). Install the reviewer skills for every selected CLI through its [native session home](../../README.md#native-session-homes). Agent credentials belong under `backends.<name>.process.env` or `process.pass_env`. Newly admitted reviews use the current routing; queued or interrupted reviews retain their admitted target. Previous sessions remain available in history.
+Set [task routing](../../docs/configuration.md#task-routing) with `tasks.kinds."github_reviewer.review".execution` and configure the named backend under `backends.<name>`. Install the reviewer skills for every selected CLI through its [native session home](../../docs/configuration.md#native-session-homes). Agent credentials belong under `backends.<name>.process.env` or `process.pass_env`. New reviews use the current routing. Queued or interrupted reviews retain their original target. Previous sessions remain available in history.
 
-Reviews use the repository's configured memory audience. The default reads public source summaries plus that repository's shared audience and contributes only to the shared audience. Independent-design and correctness-review children have memory disabled. See [background memory](../../README.md#background-memory) for access controls, extraction, and consolidation.
+The default [repository memory](../../docs/memory.md#access) requires a [server token](../../docs/configuration.md#authentication). Reviews read public source summaries and the repository's shared memory, and contribute only to the latter. Independent-design and correctness-review children have memory disabled.
 
 ### Paired review
 

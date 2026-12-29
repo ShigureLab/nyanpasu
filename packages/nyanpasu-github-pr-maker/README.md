@@ -41,7 +41,7 @@ PR creation itself is agent-driven: the selected backend runs `git` and `gh` ins
 
 The persistent role is defined in [pr-maker.md](src/nyanpasu_github_pr_maker/instructions/pr-maker.md). Nyanpasu combines it with the built-in service instructions, authentication guidance and `extra_prompt`. The selected CLI discovers project conventions in the task workspace.
 
-PR creation and follow-up use the task kinds `github_pr_maker.create` and `github_pr_maker.followup`. Route them independently under `tasks.kinds`; see [runtime configuration](../../README.md#runtime-configuration). Each task resolves its own execution target when admitted, and a newly selected backend starts a fresh native session for the existing context. Repository memory access follows the same [audience configuration](../../README.md#background-memory) as other GitHub tasks.
+Use [task routing](../../docs/configuration.md#task-routing) to configure `github_pr_maker.create` and `github_pr_maker.followup` independently under `tasks.kinds`. Each task resolves its own execution target when admitted. Changing the backend starts a fresh native session for the existing context. The default [repository memory](../../docs/memory.md#access) requires a [server token](../../docs/configuration.md#authentication).
 
 ## API
 
@@ -58,7 +58,9 @@ POST /plugins/github-pr-maker/tasks
 }
 ```
 
-The response contains the accepted Nyanpasu task id. After the agent finishes, post-processing records:
+The response includes a task ID. Use `GET /plugins/github-pr-maker/tasks/{task_id}` to fetch the result after the agent finishes. The endpoint returns 404 until the result is available.
+
+The plugin records one of the following outcomes.
 
 - `published` when the final message contains `PR: https://github.com/.../pull/<number>`.
 - `no_changes` when the final message contains `NO_PR: <reason>`.

@@ -15,4 +15,4 @@ The package manager installs React/React DOM, react-markdown, remark-gfm, and th
 
 The generated `src/nyanpasu/dashboard_static/` directory is ignored by Git. Build before serving `/dashboard` from a checkout or packaging a Python distribution with the Dashboard included.
 
-For frontend checks and type generation, also install the [Python development environment](python-development.md). See the [Dashboard development commands](../README.md#run) and [Playwright](playwright.md) for browser tests.
+For frontend checks and type generation, also install the [Python development environment](python-development.md). See the [Dashboard development commands](../docs/dashboard.md#development) and [Playwright](playwright.md) for browser tests.

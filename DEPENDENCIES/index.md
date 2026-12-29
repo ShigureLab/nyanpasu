@@ -69,6 +69,6 @@ A source checkout needs a Dashboard build before serving `/dashboard`. A distrib
 2. Install and authenticate each configured [Codex](codex.md), [Claude Code](claude-code.md), or [Antigravity](agy.md) backend, including its platform-specific prerequisites.
 3. Install [Node.js](nodejs.md) if building the Dashboard or using npm/npx installers. For the Dashboard, also install [pnpm](pnpm.md) and [build the frontend](frontend.md).
 4. For GitHub review, install [gh](github-cli.md), [gh-llm](gh-llm.md), [gh-slate](gh-slate.md), and both required [reviewer skills](#agent-skills).
-5. Create the service configuration from [examples/config.toml](../examples/config.toml), replacing placeholder paths and identities. Follow [configuration](../README.md#configuration) and [runtime configuration](../README.md#runtime-configuration) for credentials, backend selection, and enabled plugins, then [start the service](../README.md#run).
+5. For plugin workflows, [configure the service](../docs/configuration.md) before [starting it](../README.md#quick-start). Use [examples/config.toml](../examples/config.toml) as a reference for credentials, task routing and repository settings.
 
 Install executables on the service's `PATH`; an interactive shell alias is not an executable. Plugin-side GitHub credentials and agent child-process credentials must both be configured. Keep `NYANPASU_HOME` and the selected backend's native history/configuration persistent across restarts.

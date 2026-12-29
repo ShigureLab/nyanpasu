@@ -25,6 +25,6 @@ gh auth status --active
 
 Before enabling GitHub reviews, verify the installed tools with `gh-llm pr view NUMBER --repo OWNER/REPO` on an accessible PR and `gh-slate doctor --json`. A successful `gh --version` or basic `gh api` request alone does not check the flags required by these tools.
 
-For service credentials, configure `integrations.github` as described in [Nyanpasu configuration](../README.md#configuration). Agent subprocesses need the same intended identity through the selected backend's `env` or `pass_env`; plugin authentication alone does not configure the agent's shell tools.
+For service credentials, configure `integrations.github` as described in [GitHub integration settings](../packages/nyanpasu-github/README.md). Agent subprocesses need the same intended identity through the selected backend's `env` or `pass_env`; plugin authentication alone does not configure the agent's shell tools.
 
 Review publication needs appropriate PR/comment permissions. PR maker additionally needs push and PR creation permissions. For HTTPS Git authentication, see [`gh auth setup-git`](https://cli.github.com/manual/gh_auth_setup-git); SSH remotes use SSH credentials.

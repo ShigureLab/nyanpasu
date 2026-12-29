@@ -23,6 +23,6 @@ Nyanpasu uses `thread/inject_items` once on a new thread for the role, task cont
 NYANPASU_TEST_CODEX=/path/to/codex uv run pytest tests/test_codex_instructions.py -q
 ```
 
-Install the [reviewer skills](index.md#agent-skills) for this backend and configure credentials through `backends.codex.process.env` or `backends.codex.process.pass_env`. See [runtime configuration](../README.md#runtime-configuration); retain the backend's native history so the Dashboard can read earlier sessions.
+Install the [reviewer skills](index.md#agent-skills) and [configure credentials](../docs/configuration.md#backends) through `backends.codex.process.env` or `backends.codex.process.pass_env`. Retain the backend's native history so the Dashboard can read earlier sessions.
 
-Configure the required skills through [native session homes](../README.md#native-session-homes) and the native CLI’s discovery settings. Verify discovery as the service account with the backend’s configured environment.
+Configure the required skills through [native session homes](../docs/configuration.md#native-session-homes) and the native CLI’s discovery settings. Verify discovery as the service account with the backend’s configured environment.

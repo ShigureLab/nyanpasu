@@ -17,6 +17,6 @@ Choose an installation method supported by your agent:
 
 Agent tasks use the service account's native home and managed workspaces. Install required skills in the CLI's normal user skill directory, or configure the CLI to discover a shared skill directory. Nyanpasu does not copy skills into context-specific homes.
 
-Confirm the required skill names are discoverable with the service account and the backend's configured `HOME`, `CODEX_HOME`, or `CLAUDE_CONFIG_DIR`. See [native session homes](../README.md#native-session-homes).
+Confirm the required skill names are discoverable with the service account and the backend's configured `HOME`, `CODEX_HOME`, or `CLAUDE_CONFIG_DIR`. See [native session homes](../docs/configuration.md#native-session-homes).
 
 The [Skills directory](https://www.skills.sh/docs) is one public discovery option. Follow each skill publisher's installation instructions for its prerequisites.

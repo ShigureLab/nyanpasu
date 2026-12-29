@@ -1,0 +1,6 @@
+{
+  "task_id": "demo-1",
+  "action": "run",
+  "context_key": "demo",
+  "prompt": "Explain how Git worktrees let two agents work on different branches."
+}

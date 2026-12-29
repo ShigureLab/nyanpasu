@@ -11,4 +11,4 @@ curl --version
 curl --noproxy '*' http://127.0.0.1:8765/health
 ```
 
-For protected endpoints, follow the [service authentication instructions](../README.md#run). The public health endpoint alone does not establish backend authentication or successful review publication.
+For protected endpoints, follow the [service authentication instructions](../docs/configuration.md#authentication). The public health endpoint alone does not establish backend authentication or successful review publication.
