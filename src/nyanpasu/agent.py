@@ -645,12 +645,12 @@ class AgentService:
         delivered = tuple(await to_thread.run_sync(self.store.pending_subtask_deliveries, task.task_id))
         if delivered:
             evidence = [await to_thread.run_sync(self.store.subtask_report, identity) for identity in delivered]
-            prompt += (
-                "\nContinue the parent task with these completed investigations. Reconcile their evidence and "
-                "finish the remaining work; failed or cancelled children are unresolved, not successful checks. "
-                "Other children may still be running; await only those you still need."
-                "\nSubtask results (verify evidence before using):\n" + json.dumps(evidence, ensure_ascii=False)
+            results = (
+                "Continue with these results. Failed or cancelled checks remain unresolved.\n"
+                "Subtask results (verify evidence before using):\n"
+                + json.dumps(evidence, ensure_ascii=False, separators=(",", ":"))
             )
+            prompt = results if resuming else f"{prompt}\n\n{results}"
         if recovering and (record.error or record.status is TaskStatus.RUNNING):
             continuation = (
                 "Continue from the saved conversation and existing workspace. "

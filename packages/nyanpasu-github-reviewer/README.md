@@ -59,7 +59,9 @@ Use `review-message` with `body` to prepare a review or reply. For an inline iss
 
 The [publication guide](src/nyanpasu_github_reviewer/instructions/review-output.md) covers notifications, threads, severity and submission. The [dashboard guide](src/nyanpasu_github_reviewer/instructions/review-dashboard.md) covers progress and what readers should inspect. A [CI follow-up](src/nyanpasu_github_reviewer/instructions/ci-followup.md) uses the same label and publication boundaries and handles only CI. Mixed events retain the full code review scope.
 
-A fresh review receives the PR, target head, branches and worktree. A verified continuation can receive just the diff range and open findings, or only the triggering notices on the same head. Human requests keep their full text and links.
+A fresh session receives the PR, target head, branches and worktree. Follow-ups report only what changed, including new reviewer requests and the full text and links of human comments. Code updates include the diff from the last verified review. Without a verified baseline or when a new reviewer calls for a fresh look, the notice identifies the full range.
+
+On follow-up, `review-inventory` supplies open findings and the subtasks required for the current range. After a wait, the same session receives the new results without repeating the original request.
 
 PR discussion polling combines the issue timeline with the PR review comments endpoint, which supplies inline comments and replies missing from the issue timeline. Both sources share the existing cursor and event journal; webhook and poll deliveries of the same comment version are deduplicated.
 

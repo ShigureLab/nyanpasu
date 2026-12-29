@@ -153,15 +153,20 @@ async def test_re_review_uses_published_verified_range_and_delivers_removed_path
     range_arg = prepared.prompt.split("git diff ", 1)[1].splitlines()[0]
     assert range_arg == f"{previous['head_sha']}..{head}"
     assert set(git("diff", "--name-only", range_arg).splitlines()) == {"helper.py", "demos/result.json"}
-    assert finding["url"] in prepared.prompt and "F2" not in prepared.prompt
-    assert "last-unverified-turn" not in prepared.prompt
+    assert prepared.prompt == f"请跟进以下更新：\n新增改动：git diff {range_arg}"
+    plugin.state_store = Mock()
+    result = await plugin.review_inventory_control(prepared, EmptyInput())
+    assert result["open_findings"] == [{"id": "F1", **finding}]
+    assert result["source"] == review_source(prepared.metadata["review_inventory"])
     inventory = prepared.metadata["review_inventory"]
     assert {entry["path"] for entry in inventory["files"]} == {"helper.py", "author-only.txt"}
     read.assert_called_once_with(plugin.config, pr)
 
     resumed = await plugin.prepare_task(task, (), context.model_copy(update={"revision": previous["head_sha"]}))
-    assert range_arg in resumed.prompt and "F1" in resumed.prompt
-    assert resumed.prompt.count(head) == 1 and "pull_request_synchronize" not in resumed.prompt
+    assert resumed.prompt == prepared.prompt
+    fresh = await plugin.prepare_task(task, (), None)
+    assert finding["url"] in fresh.prompt and "F2" not in fresh.prompt
+    assert range_arg in fresh.prompt and "Worktree:" in fresh.prompt
 
     for old_review in (
         {**prior_review, "status": "preliminary"},
@@ -177,7 +182,8 @@ async def test_re_review_uses_published_verified_range_and_delivers_removed_path
     read.side_effect = ValueError("dashboard has visible drift")
     fallback = await plugin.prepare_task(task, (), context)
     assert fallback.action is TaskAction.RUN and fallback.metadata["review_inventory"] == inventory
-    assert "git diff " not in fallback.prompt
+    assert fallback.prompt == f"请跟进以下更新：\n完整审查范围：{head} 相对 main 的改动。"
+    assert fallback.metadata["review_from_sha"] == base
 
 
 @pytest.mark.anyio

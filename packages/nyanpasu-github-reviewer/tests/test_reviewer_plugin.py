@@ -187,14 +187,27 @@ async def test_review_rebuilds_outdated_interfaces_without_losing_the_review_del
     assert "review-dashboard.md" in prepared.prompt and "review.schema.json" in prepared.prompt
     assert delta.call_args.args[-1] == {"review_focus": {"interfaces": interfaces}}
 
+    context = AgentContext(
+        context_key=prepared.context_key,
+        thread_id="thread",
+        revision="head-a",
+        session_worktree=tmp_path,
+        workspace_key="repo",
+    )
+    resumed = await plugin.prepare_task(_task(plugin, "synchronize", "head-b"), (), context)
+    assert resumed.prompt == "请跟进以下更新：\n新增改动：git diff head-a..head-b"
+    assert "review_focus.interfaces" in resumed.metadata["review_followup"]["dashboard_update"]
+
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("same_review, other_trigger", [(True, False), (False, False), (True, True)])
-async def test_title_edit_is_short_only_for_an_already_reviewed_unmixed_range(
-    tmp_path, monkeypatch, same_review, other_trigger
-):
+async def test_followup_reports_title_and_only_new_commits(tmp_path, monkeypatch, same_review, other_trigger):
     plugin = _plugin(tmp_path)
-    _stub_github(monkeypatch)
+    _stub_github(monkeypatch, files=("a.py",), requested_reviewers=[{"login": "Ada"}])
+    assert plugin.config and plugin.runtime
+    plugin.config = plugin.config.model_copy(update={"codenip_skill": tmp_path / "SKILL.md"})
+    plugin.runtime.config.tasks.kinds["github_reviewer.maintainability-review"] = TaskPolicy()
+    plugin.state_store = Mock()
     module = importlib.import_module("nyanpasu_github_reviewer.plugin")
     payload = _pr_payload("edited", "head-b")
     payload["changes"] = {"title": {"from": "Old"}}
@@ -217,10 +230,13 @@ async def test_title_edit_is_short_only_for_an_already_reviewed_unmixed_range(
     )
     coalesced = (_task(plugin, "synchronize", "head-b"),) if other_trigger else ()
     prepared = await plugin.prepare_task(edit, coalesced, context)
-    if same_review and not other_trigger:
-        assert prepared.prompt == edit.prompt
-    else:
-        assert edit.prompt in prepared.prompt and "head-b" in prepared.prompt
+    lines = ["请跟进以下更新："]
+    if not same_review:
+        lines.append("新增改动：git diff head-a..head-b")
+    assert prepared.prompt == "\n".join([*lines, edit.prompt])
+    assert prepared.metadata["reviewer_scope"]["requested"] == ["Ada"]
+    inventory = await plugin.review_inventory_control(prepared, EmptyInput())
+    assert inventory["required_subtasks"] == ([] if same_review else ["maintainability-review", "codenip"])
 
 
 @pytest.mark.anyio
@@ -253,7 +269,9 @@ async def test_same_range_events_deliver_the_notice_to_a_live_or_resumed_review(
 
     module = importlib.import_module("nyanpasu_github_reviewer.plugin")
     monkeypatch.setattr(module, "read_review_dashboard", lambda *args: {"data": {}})
-    monkeypatch.setattr(module, "build_review_delta", lambda *args: {"previous_source": {"head_sha": "head-b"}})
+    monkeypatch.setattr(
+        module, "build_review_delta", lambda *args: {"previous_source": {"head_sha": "head-b"}, "open_findings": []}
+    )
     context = AgentContext(
         context_key=incoming.context_key,
         thread_id="thread",
@@ -262,7 +280,7 @@ async def test_same_range_events_deliver_the_notice_to_a_live_or_resumed_review(
         workspace_key="ExampleOrg/ExampleRepo",
     )
     resumed = await plugin.prepare_task(incoming, (), context)
-    assert resumed.prompt == incoming.prompt
+    assert resumed.prompt == plugin._steer_review(fresh, (incoming,)) == "请跟进以下更新：\n" + incoming.prompt
 
 
 @pytest.mark.parametrize("updates", [{"state": "closed"}, {"draft": True}])
@@ -698,8 +716,20 @@ def test_requested_perspective_rechecks_active_users_and_reopens_same_head(tmp_p
     assert prepared.metadata["pull_request_author"] == "author"
     assert "Ada, Lin" in prepared.prompt and "unchanged head" in prepared.prompt
     assert "maintainability-review" not in prepared.prompt
-    assert "Never speak for them" in prepared.prompt and "This range was reviewed" not in prepared.prompt
+    assert "without speaking for them" in prepared.developer_instructions
+    assert "This range was reviewed" not in prepared.prompt
     assert prepared.metadata["review_from_sha"] == "base-a"
+    context = AgentContext(
+        context_key=task.context_key,
+        thread_id="review",
+        revision="head-b",
+        session_worktree=tmp_path,
+        workspace_key="repo",
+    )
+    resumed = plugin._prepare_review(task, (), context)
+    assert resumed.prompt == "请跟进以下更新：\n完整审查范围：head-b 相对 main 的改动。\n新增审查人：Ada。"
+    assert resumed.metadata["review_from_sha"] == "base-a"
+    assert resumed.metadata["review_followup"]["required_subtasks"] == []
     _stub_github(monkeypatch, labels=[], requested_reviewers=[{"login": "Lin"}])
     assert plugin._check_admission(event)[1] == "review_request_withdrawn"
     assert plugin._prepare_review(task, (), None).action is TaskAction.IGNORED

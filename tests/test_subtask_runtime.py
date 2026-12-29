@@ -308,6 +308,10 @@ async def test_restart_of_followup_resumes_saved_child(tmp_path, stage):
         await agent.startup()
         await wait_status(agent, "parent", "completed")
         assert store.task_status(second.task_id) == "completed"
+        # Only the child had a saved session. The new parent still needs its request.
+        (initial,) = [i for i, (_, thread) in enumerate(backend.calls) if thread is None]
+        assert backend.prompts[initial].startswith(f"process {backend.calls[initial][0]}")
+        assert "Subtask results" in backend.prompts[initial]
         ((cwd, _),) = [call for call in backend.calls if call[1] == "saved-child"]
         if stage == "running":
             assert (cwd / "in-progress").read_text() == "saved"
@@ -322,14 +326,16 @@ async def test_fast_child_is_delivered_even_without_explicit_wait(tmp_path):
     config = _config(tmp_path, concurrency=1)
     parent_started, parent_release = asyncio.Event(), asyncio.Event()
     continuation = []
+    request = "Inspect the two call sites."
 
     class Backend(FakeCodex):
         async def run_turn(self, **kwargs):
             result = await super().run_turn(**kwargs)
-            if kwargs["prompt"] == "parent":
+            if kwargs["prompt"] == request:
                 parent_started.set()
                 await parent_release.wait()
             elif "Subtask results" in kwargs["prompt"]:
+                assert kwargs["thread_id"] == "thread-1"
                 assert "The service interrupted" not in kwargs["prompt"]
                 continuation.append(kwargs["prompt"])
                 (kwargs["cwd"] / "reconciled").write_text("parent continued")
@@ -339,13 +345,14 @@ async def test_fast_child_is_delivered_even_without_explicit_wait(tmp_path):
         config, worktrees=FakeWorktrees(tmp_path / "worktrees"), backends=fake_backends(config, Backend())
     )
     try:
-        await agent.submit(_task("parent").model_copy(update={"prompt": "parent"}))
+        await agent.submit(_task("parent").model_copy(update={"prompt": request}))
         await asyncio.wait_for(parent_started.wait(), 2)
         child = await agent.create_subtask("parent", SubtaskRequest(request_key="fast", prompt="fast"))
         await wait_status(agent, child.task_id, "completed")
         parent_release.set()
         await wait_status(agent, "parent", "completed")
         assert len(continuation) == 1
+        assert request not in continuation[0]
         assert child.task_id in continuation[0]
         assert agent.store.unconsumed_subtasks("parent") == []
         context = agent.store.get_context("demo:1")

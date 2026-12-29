@@ -66,9 +66,9 @@ from nyanpasu_github_reviewer.prompt import (
     disclosure_footer,
     disclosure_text,
     followup_notice,
+    review_followup_prompt,
     review_testing_instructions,
     review_trigger,
-    steer_review_prompt,
 )
 from nyanpasu_github_reviewer.reference import MAINTAINABILITY_KIND, MAINTAINABILITY_REVIEW, prepare_reference
 from nyanpasu_github_reviewer.scope import (
@@ -758,7 +758,7 @@ class GitHubReviewerPlugin:
             self.state_store.update_task_input(task)
         if "base_ref" not in inventory:
             raise ValueError("review inventory predates range tracking; start a new review run")
-        return {"inventory": inventory, "source": review_source(inventory)}
+        return {"inventory": inventory, "source": review_source(inventory), **task.metadata.get("review_followup", {})}
 
     async def prepare_task(
         self, task: AgentTask, coalesced: tuple[AgentTask, ...], context: AgentContext | None
@@ -825,7 +825,7 @@ class GitHubReviewerPlugin:
             for t in triggers
             if t.kind == "reviewer_perspective" and t.reviewer.casefold() not in covered
         }
-        return steer_review_prompt(triggers, tuple(additions.values()))
+        return review_followup_prompt(triggers, tuple(additions.values()))
 
     def _prepare_review(
         self, task: AgentTask, coalesced: tuple[AgentTask, ...], context: AgentContext | None
@@ -847,14 +847,10 @@ class GitHubReviewerPlugin:
             if (trigger := ReviewTrigger.model_validate(raw)).kind != "reviewer_perspective"
             or trigger.reviewer.casefold() in active
         )
-        requested = tuple(
-            dict.fromkeys(
-                [
-                    *(active[t.reviewer.casefold()] for t in triggers if t.kind == "reviewer_perspective"),
-                    *active.values(),
-                ]
-            )
+        added = tuple(
+            dict.fromkeys(active[t.reviewer.casefold()] for t in triggers if t.kind == "reviewer_perspective")
         )
+        requested = tuple(dict.fromkeys((*added, *active.values())))
         metadata: dict[str, Any] = {
             **task.metadata,
             "pull_request": pr.model_dump(mode="json"),
@@ -916,32 +912,43 @@ class GitHubReviewerPlugin:
                     rebuild_interfaces = interface_groups(dashboard["data"].get("review_focus", {})) is None
                     review_delta = build_review_delta(workspace.local_path, inventory, dashboard["data"])
         reviewed_head = review_delta["previous_source"]["head_sha"] if review_delta else None
-        if any(t.kind == "reviewer_perspective" for t in triggers):
-            review_delta = None
         start = (
             reviewed_head
-            if review_delta and reviewed_head and reviewed_head != pr.head_sha
+            if not added and reviewed_head and reviewed_head != pr.head_sha
             else inventory["merge_base_sha"]
         )
         metadata["review_from_sha"] = start
-        if workspace is not None and task.memory.read_domains and not (context and context.thread_id):
-            paths = [item["path"] for item in inventory["files"]]
-            metadata["memory_query"] += "\n" + diff_query(workspace.local_path, inventory, paths, start)
-        prompt = build_review_prompt(
-            self.config,
-            pr,
-            "{{NYANPASU_WORKTREE}}",
-            triggers=triggers,
-            requested_reviewers=requested,
-            has_session=bool(context and context.thread_id),
-            previous_task_head=context.revision if context else None,
-            review_delta=review_delta,
-            paired_review=bool(inventory["files"])
-            and reviewed_head != pr.head_sha
-            and MAINTAINABILITY_KIND in self.runtime.config.tasks.kinds,
-        )
+        required = []
+        if inventory["files"] and reviewed_head != pr.head_sha:
+            if MAINTAINABILITY_KIND in self.runtime.config.tasks.kinds:
+                required.append(MAINTAINABILITY_REVIEW)
+            if self.config.codenip_skill is not None:
+                required.append("codenip")
+        if context and context.thread_id:
+            metadata["review_followup"] = {
+                "required_subtasks": required,
+                "open_findings": review_delta["open_findings"] if review_delta else [],
+            }
+            prompt = review_followup_prompt(triggers, added, pr=pr, reviewed_head=reviewed_head)
+        else:
+            metadata.pop("review_followup", None)
+            if workspace is not None and task.memory.read_domains:
+                paths = [item["path"] for item in inventory["files"]]
+                metadata["memory_query"] += "\n" + diff_query(workspace.local_path, inventory, paths, start)
+            prompt = build_review_prompt(
+                pr,
+                "{{NYANPASU_WORKTREE}}",
+                triggers=triggers,
+                requested_reviewers=requested,
+                review_delta=None if added else review_delta,
+                required_subtasks=required,
+            )
         if rebuild_interfaces:
-            prompt += "\nRebuild review_focus.interfaces using the current review-dashboard.md and review.schema.json."
+            note = "Rebuild review_focus.interfaces using the current review-dashboard.md and review.schema.json."
+            if "review_followup" in metadata:
+                metadata["review_followup"]["dashboard_update"] = note
+            else:
+                prompt += "\n" + note
         return task.model_copy(
             update={
                 "workspace": workspace,

@@ -71,9 +71,12 @@ async def test_independent_child_uses_common_base_without_author_history(tmp_pat
     class Backend(FakeCodex):
         async def run_turn(self, **kwargs):
             result = await super().run_turn(**kwargs)
-            if kwargs["prompt"].startswith("parent"):
+            if kwargs["prompt"] == "parent":
                 parent_started.set()
                 await release_parent.wait()
+                return result
+            if "Subtask results" in kwargs["prompt"]:
+                assert kwargs["thread_id"] == "thread-1"
                 return result
             cwd = kwargs["cwd"]
             assert kwargs["thread_id"] is None
