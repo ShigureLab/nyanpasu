@@ -104,7 +104,7 @@ The reviewer posts production code suggestions inline on the affected diff, incl
 
 ### CI follow-ups
 
-Code review starts on PR activity and does not wait for CI to finish. While polling is enabled, a separate lightweight loop observes every eligible open PR's current checks every `ci_poll_interval_seconds` (default 120 seconds; 0 disables this loop). It does not depend on a new commit, comment, or PR `updated_at` change. A newly completed failure or a change that removes/replaces a recorded failure queues a CI-only follow-up in the same PR context. Queued, running, successful, and unchanged checks do not create follow-ups. Checks on the current head and its current merge-test commit are associated with the PR, including fork PRs; Actions run attempts distinguish reruns at the same head. Failed GitHub reads preserve the previous observation.
+Code review starts on PR activity and does not wait for CI to finish. An independent loop checks up to three open PRs at a time. After each scan it sleeps for `ci_poll_interval_seconds` (default 120 seconds, 0 disables CI polling). It does not depend on a new commit, comment, or PR `updated_at` change. A newly completed failure or a change that removes/replaces a recorded failure queues a CI-only follow-up in the same PR context. Queued, running, successful, and unchanged checks do not create follow-ups. Checks on the current head and its current merge-test commit are associated with the PR, including fork PRs; Actions run attempts distinguish reruns at the same head. Failed GitHub reads preserve the previous observation.
 
 The parent calls task-control `ci-refresh` at review start, before final publication, and before publishing CI evidence. Failures are delegated with `purpose: ci-analysis` and `inputs: {"fingerprint": "<observed fingerprint>"}`. The service pins the actual failure instances and supplies the child prompt; CI analysis does not require the changed-file inventory or `review_files`. The child reads bounded logs and necessary context, returns evidence privately, and does not fix, rerun, or publish CI. The parent alone updates the optional CI section in the existing review dashboard. A child failure leaves an explicit analysis gap; it does not downgrade completed code review stages.
 
@@ -150,7 +150,9 @@ uv run nyanpasu-github-reviewer poll
 uv run nyanpasu-github-reviewer review owner/repo 123
 ```
 
-The poller combines repository events, PR state polling, and PR timeline polling into one event journal. The first run records the current cursors and snapshots without processing older work; later runs compare PR state and process timeline events after those cursors. Already journaled events and already admitted logical events are skipped across webhooks and polling. `poll_max_events_per_cycle = 0` dispatches every matching journal event in the poll window; a positive value is an explicit per-cycle cap.
+The poller combines repository events, PR state polling, and PR timeline polling into one event journal. The first run records cursors and snapshots. Later runs compare PR state and process timeline events after those cursors. Already journaled events and already admitted logical events are skipped across webhooks and polling.
+
+During continuous polling, PR discovery sleeps for `poll_interval_seconds` after each scan and runs independently of CI. Both scans wake a single dispatcher as soon as they commit a new event. At the start of each PR scan the dispatcher also checks for pending work, including deferred events. A positive `poll_max_events_per_cycle` caps accepted events across all repositories and wakeups until the next PR scan. The default of 0 allows unlimited submissions. The one-shot command still collects both sources before dispatching each repository's events.
 
 ### Stacked pull requests
 

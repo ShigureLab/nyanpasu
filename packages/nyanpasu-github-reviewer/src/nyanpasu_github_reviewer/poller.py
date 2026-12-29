@@ -7,6 +7,7 @@ import json
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from itertools import count
 from typing import TYPE_CHECKING, Any, Protocol
@@ -47,6 +48,17 @@ GhListPullRequestTimeline = Callable[[GitHubReviewerConfig, str, int], list[dict
 GhFetchCI = Callable[[GitHubReviewerConfig, PullRequestRef], CISnapshot]
 
 
+_CI_WORKERS = 3
+
+
+@dataclass
+class _DispatchCycle:
+    """One admission budget across repositories and journal wakeups."""
+
+    remaining: int | None
+    retry_next_cycle: set[str] = field(default_factory=set)
+
+
 class GitHubEventsPoller:
     def __init__(
         self,
@@ -76,6 +88,7 @@ class GitHubEventsPoller:
         self.get_pull_request = get_pull_request or get_pull_request_with_gh
         self.list_pull_request_timeline = list_pull_request_timeline or list_pull_request_timeline_with_gh
         self.fetch_ci = fetch_ci or fetch_ci_snapshot
+        self._journal_ready = asyncio.Event()
 
     async def run_once(
         self,
@@ -100,7 +113,7 @@ class GitHubEventsPoller:
         duplicates = 0
         ignored = 0
         baselined = 0
-        remaining_events = event_limit
+        cycle = _DispatchCycle(event_limit)
         for repo in target_repos:
             try:
                 discovery = (
@@ -113,7 +126,7 @@ class GitHubEventsPoller:
                 result = await self._dispatch_pending_repo_events(
                     repo,
                     wait_for_reviews=wait_for_reviews,
-                    max_events=remaining_events,
+                    cycle=cycle,
                 )
                 result = result.model_copy(
                     update={
@@ -132,14 +145,12 @@ class GitHubEventsPoller:
                 result.duplicates,
                 result.ignored,
                 result.baselined,
-                _remaining_label(remaining_events, result.submitted),
+                cycle.remaining if cycle.remaining is not None else "unlimited",
             )
             submitted += result.submitted
             duplicates += result.duplicates
             ignored += result.ignored
             baselined += result.baselined
-            if remaining_events is not None:
-                remaining_events = max(remaining_events - result.submitted, 0)
         logger.info(
             "events poll cycle finished repos={} submitted={} duplicates={} ignored={} baselined={} elapsed_sec={:.2f}",
             ",".join(target_repos),
@@ -160,47 +171,103 @@ class GitHubEventsPoller:
     async def run_forever(self, repos: Iterable[str] | None = None, interval_seconds: int | None = None) -> None:
         interval = interval_seconds or self.config.poll_interval_seconds
         target_repos = tuple(repos or self.config.repos)
+        limit = _event_limit(self.config)
         logger.info(
-            "events poller started repos={} interval_sec={} event_pages={} max_events={} post_reviews={} dry_run={}",
+            "events poller started repos={} interval_sec={} ci_interval_sec={} ci_workers={} event_pages={} max_events={} post_reviews={} dry_run={}",
             ",".join(target_repos),
             interval,
+            self.config.ci_poll_interval_seconds,
+            _CI_WORKERS,
             self.config.poll_event_pages,
-            _event_limit(self.config) if _event_limit(self.config) is not None else "unlimited",
+            limit if limit is not None else "unlimited",
             self.config.post_reviews,
             self.config.dry_run,
         )
-        next_repo = 0.0
-        next_ci = 0.0
-        ci_interval = self.config.ci_poll_interval_seconds
-        while True:
-            now = time.monotonic()
-            repo_due = now >= next_repo
-            ci_due = bool(ci_interval) and now >= next_ci
-            await self.run_once(target_repos, ci_only=not repo_due, include_ci=ci_due)
-            finished = time.monotonic()
-            if repo_due:
-                next_repo = finished + interval
-            if ci_due:
-                next_ci = finished + ci_interval
-            deadline = min(next_repo, next_ci) if ci_interval else next_repo
-            await asyncio.sleep(max(0.0, deadline - time.monotonic()))
+        first_scan = asyncio.Event()
+        cycle = _DispatchCycle(limit)
 
-    async def _poll_ci_repo(self, repo: str) -> None:
-        # CI has its own clock: completing a check need not update the PR itself.
+        async def discover() -> None:
+            nonlocal cycle
+            while True:
+                # Retry persisted work even when GitHub has no new activity.
+                self._journal_ready.set()
+                await self._scan(target_repos, "events", functools.partial(self._poll_repo, force_baseline=False))
+                first_scan.set()
+                await asyncio.sleep(interval)
+                cycle = _DispatchCycle(limit)
+
+        async def observe_ci() -> None:
+            while True:
+                await self._scan(target_repos, "CI", functools.partial(self._poll_ci_repo, first_scan=first_scan))
+                await asyncio.sleep(self.config.ci_poll_interval_seconds)
+
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(discover())
+            if self.config.ci_poll_interval_seconds:
+                tasks.create_task(observe_ci())
+
+            # A running CI delivery is recoverable on restart. Only one consumer
+            # may read the journal, even if both producers signal during admission.
+            while True:
+                await self._journal_ready.wait()
+                self._journal_ready.clear()
+                current = cycle
+                for repo in target_repos:
+                    if current.remaining == 0:
+                        break
+                    try:
+                        await self._dispatch_pending_repo_events(repo, wait_for_reviews=False, cycle=current)
+                    except Exception:
+                        logger.exception("journal dispatch failed repo={} action=skip_until_next_cycle", repo)
+
+    @staticmethod
+    async def _scan(repos: tuple[str, ...], source: str, poll: Callable[[str], Awaitable[object]]) -> None:
+        started = time.monotonic()
+        logger.info("{} poll cycle started repos={}", source, ",".join(repos))
+        for repo in repos:
+            try:
+                await poll(repo)
+            except Exception:
+                logger.exception("{} poll repo failed repo={} action=skip_until_next_cycle", source, repo)
+        logger.info(
+            "{} poll cycle finished repos={} elapsed_sec={:.2f}", source, ",".join(repos), time.monotonic() - started
+        )
+
+    async def _append_event(self, record: GitHubEventJournalRecord) -> bool:
+        inserted = await to_thread.run_sync(self.store.append_event, record)
+        if inserted:
+            self._journal_ready.set()
+        return inserted
+
+    async def _poll_ci_repo(self, repo: str, *, first_scan: asyncio.Event | None = None) -> None:
+        # A cold start needs the full PR inventory before the first CI scan.
+        if first_scan is not None and not first_scan.is_set():
+            cursor = await to_thread.run_sync(self.store.get_pr_updated_cursor, repo)
+            if cursor is None:
+                await first_scan.wait()
         numbers = await to_thread.run_sync(self.store.list_open_pr_numbers, repo)
         branches = self.config.repo_configs[repo].base_branches
-        for number in sorted(numbers):
-            try:
-                raw = await to_thread.run_sync(self.get_pull_request, self.config, repo, number)
-                pr = PullRequestRef.from_github(repo, raw)
-                if pr.state != "open" or pr.draft or not pr.targets_any(branches):
-                    continue
-                snapshot = await to_thread.run_sync(self.fetch_ci, self.config, pr)
-                changed = await to_thread.run_sync(self.store.record_ci_snapshot, pr, snapshot)
-                if changed:
-                    logger.info("CI change journaled repo={} pr={} failures={}", repo, number, len(snapshot.failures))
-            except Exception:
-                logger.exception("CI poll failed repo={} pr={} action=preserve_previous_snapshot", repo, number)
+        pending = iter(sorted(numbers))
+
+        async def worker() -> None:
+            for number in pending:
+                try:
+                    raw = await to_thread.run_sync(self.get_pull_request, self.config, repo, number)
+                    pr = PullRequestRef.from_github(repo, raw)
+                    if pr.state != "open" or pr.draft or not pr.targets_any(branches):
+                        continue
+                    snapshot = await to_thread.run_sync(self.fetch_ci, self.config, pr)
+                    if await to_thread.run_sync(self.store.record_ci_snapshot, pr, snapshot):
+                        self._journal_ready.set()
+                        logger.info(
+                            "CI change journaled repo={} pr={} failures={}", repo, number, len(snapshot.failures)
+                        )
+                except Exception:
+                    logger.exception("CI poll failed repo={} pr={} action=preserve_previous_snapshot", repo, number)
+
+        async with asyncio.TaskGroup() as tasks:
+            for _ in range(min(_CI_WORKERS, len(numbers))):
+                tasks.create_task(worker())
 
     async def _poll_repo(
         self,
@@ -341,7 +408,7 @@ class GitHubEventsPoller:
             record = _journal_record_from_event(
                 event, source="repo_events_poll", event_created_at=_event_created_at(raw)
             )
-            inserted = await to_thread.run_sync(self.store.append_event, record)
+            inserted = await self._append_event(record)
             if not inserted:
                 duplicates += 1
                 _log_poll_decision(
@@ -482,7 +549,7 @@ class GitHubEventsPoller:
                 )
                 continue
             record = _journal_record_from_event(event, source="pr_state_poll", event_created_at=snapshot.updated_at)
-            inserted = await to_thread.run_sync(self.store.append_event, record)
+            inserted = await self._append_event(record)
             if not inserted:
                 duplicates += 1
                 _log_poll_decision(
@@ -646,7 +713,7 @@ class GitHubEventsPoller:
                     )
                     continue
                 record = _journal_record_from_event(event, source="pr_timeline_poll", event_created_at=item_updated_at)
-                inserted = await to_thread.run_sync(self.store.append_event, record)
+                inserted = await self._append_event(record)
                 if not inserted:
                     duplicates += 1
                     pr_duplicates += 1
@@ -718,20 +785,22 @@ class GitHubEventsPoller:
         repo: str,
         *,
         wait_for_reviews: bool,
-        max_events: int | None,
+        cycle: _DispatchCycle,
     ) -> PollCycleResult:
         pending = await to_thread.run_sync(functools.partial(self.store.pending_events, repo=repo))
         logger.info(
             "journal dispatch queue repo={} pending={} max_events={} wait_for_reviews={}",
             repo,
             len(pending),
-            max_events if max_events is not None else "unlimited",
+            cycle.remaining if cycle.remaining is not None else "unlimited",
             wait_for_reviews,
         )
         submitted = 0
         duplicates = 0
         ignored = 0
         for record in pending:
+            if record.delivery_id in cycle.retry_next_cycle:
+                continue
             _log_journal_decision(record, "pending", reason="queued_for_dispatch")
             known_status = await to_thread.run_sync(self.event_status, record.delivery_id)
             if known_status is not None:
@@ -748,7 +817,7 @@ class GitHubEventsPoller:
                     record, "skipped", reason="already_processed", result={"task_status": known_status}
                 )
                 continue
-            if max_events is not None and submitted >= max_events:
+            if cycle.remaining == 0:
                 logger.info(
                     "journal dispatch event limit reached repo={} submitted={} remaining_pending=true",
                     repo,
@@ -765,6 +834,7 @@ class GitHubEventsPoller:
             try:
                 result = await self._dispatch_event(record.event, wait_for_reviews=wait_for_reviews)
             except Exception as exc:
+                cycle.retry_next_cycle.add(record.delivery_id)
                 await to_thread.run_sync(
                     functools.partial(
                         self.store.mark_event_status,
@@ -773,10 +843,12 @@ class GitHubEventsPoller:
                         error=str(exc),
                     )
                 )
+                logger.exception("journal dispatch failed repo={} delivery_id={}", repo, record.delivery_id)
                 _log_journal_decision(record, "failed", reason="dispatch_error", error=str(exc))
-                raise
+                continue
             status = GitHubEventJournalStatus.COMPLETED
             if result.get("deferred"):
+                cycle.retry_next_cycle.add(record.delivery_id)
                 status = GitHubEventJournalStatus.PENDING
             elif result.get("duplicate") or result.get("ignored"):
                 status = GitHubEventJournalStatus.SKIPPED
@@ -795,6 +867,8 @@ class GitHubEventsPoller:
                 ignored += 1
             elif result.get("accepted"):
                 submitted += 1
+                if cycle.remaining is not None:
+                    cycle.remaining -= 1
         logger.info(
             "journal dispatch finished repo={} submitted={} duplicates={} ignored={} pending_seen={}",
             repo,
@@ -1612,12 +1686,6 @@ def _event_id(event: dict[str, Any]) -> str:
 
 def _event_limit(config: GitHubReviewerConfig) -> int | None:
     return config.poll_max_events_per_cycle if config.poll_max_events_per_cycle > 0 else None
-
-
-def _remaining_label(remaining: int | None, submitted: int) -> str:
-    if remaining is None:
-        return "unlimited"
-    return str(max(remaining - submitted, 0))
 
 
 def _compact_result(result: dict[str, Any]) -> dict[str, Any]:
