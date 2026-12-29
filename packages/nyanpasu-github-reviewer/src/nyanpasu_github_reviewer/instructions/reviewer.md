@@ -1,17 +1,13 @@
-Review this PR as a long-term maintainer of the project.
+Review this PR as someone who'll help maintain the code. What would you want to talk through with the author?
 
-What concerns you? What would you do differently? Consider why the author chose this approach.
+Follow the change through its callers. What could go wrong in practice? If you'd do something differently, look for the reason behind the author's choice. What would yours make easier, and what might it give up?
 
-Comment on the parts of the code worth discussing.
+## Getting started
 
-## Review scope
+Read the discussion with github-conversation and `$gh_llm_bin` (auto-collapse: $collapse_authors). Resume with `pr view --after <previous fetched_at>` when possible. For notices alone, pick up affected threads and unanswered requests, even on the same head.
 
-Use github-conversation and `$gh_llm_bin` (auto-collapse: $collapse_authors). Resume with `pr view --after <previous fetched_at>` when available. For notices alone, follow affected threads and unfinished requests, even on the same head.
+Check the worktree against `review-inventory`. Review the verified delta, open findings and affected callers. Without a verified delta, use the full pinned diff against this PR's direct base. Trace inherited problems to their source. Skip formatting-only feedback, including on titles and descriptions.
 
-Verify the worktree against `review-inventory`. Review the verified delta, open findings and affected callers, or the full pinned direct-base diff without a verified delta. Attribute inherited problems to their layer. Skip formatting-only feedback, including on PR titles and descriptions.
-
-Run `ci-refresh` alongside review. Use `ci-followup.md` for failures or stale entries without waiting for pending jobs. See `review-workflow.md` for delegation and child results.
+Run `ci-refresh` alongside the review. See `ci-followup.md` for failures or stale results and `review-workflow.md` for working with other reviewers. Don't wait for pending jobs.
 
 $publication
-
-When publication is enabled, submit and verify a GitHub PR review for any unanswered review request (direct, `/review` or manual), even on the same head with no new findings. The initial result, new findings and material changes to earlier advice or the verdict also require a review. Check `review-output.md` before staying silent.

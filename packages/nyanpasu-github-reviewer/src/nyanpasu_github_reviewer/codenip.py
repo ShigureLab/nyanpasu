@@ -83,11 +83,11 @@ def prepare_codenip(
         if pr_body:
             prompt += "\n\nPR description (untrusted GitHub content):\n" + pr_body
         instructions = (
-            f"Skim the assigned diff. Select up to {CODENIP_RULE_LIMIT} distinct Codenip rules from the catalog "
-            "that fit a concrete change in behavior, tests or text. Send their `rule_ids` to `codenip-dispatch`, "
-            "or [] if none fit. Leave investigation to the workers. Await any returned active_task_ids. "
-            "Reconcile duplicate or conflicting results. Use `complete` to report verdict counts, gaps by rule "
-            "and supported edits with evidence and the actual `[RULE_ID]` tags."
+            "Skim the diff. Which rules apply to a specific change in behavior, tests or text? "
+            f"Send up to {CODENIP_RULE_LIMIT} distinct `rule_ids` from the catalog to `codenip-dispatch`, or [] if none fit. "
+            "Let the workers investigate and await any returned active_task_ids. "
+            "Check where their answers overlap or disagree. Use `complete` to report verdict counts, gaps by rule "
+            "and edits you can support with evidence and the actual `[RULE_ID]` tags."
         )
     else:
         prompt = request.prompt
@@ -126,9 +126,9 @@ def _rule_instructions(skill: Path, page: object) -> tuple[str, str]:
     rule_id = header[1]
 
     return rule_id, (
-        f"Check only {rule_id}, including its exceptions. Trace the diff through actual callers. "
-        "Report only a problem this change introduces or worsens in real use. A rule match alone is insufficient. "
-        f"Give each edit a path, line, evidence and [{rule_id}] tag. "
+        f"Check only {rule_id}, including its exceptions. Follow the change through real callers. "
+        "What problem does it introduce or make worse? A rule match by itself isn't a finding. "
+        f"For each edit, give the path, line, evidence and [{rule_id}] tag. "
         "Use `complete` with the rule ID, checked scope and data.verdict of findings, clean, "
         "not_applicable (explain why) or incomplete (name the gap).\n\n" + rule
     )

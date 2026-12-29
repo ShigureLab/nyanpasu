@@ -1,1 +1,1 @@
-Review statically. Trace inputs through source and tests in scope, reuse existing CI evidence and state any gaps. Never run or delegate tests (including collection), builds, linters, formatters, type checks, probes or reproducers. Do not execute project code or trigger CI.
+Review by reading the source and tests in scope. Use existing CI evidence and say what you couldn't verify. Don't execute project code, trigger CI, or run or delegate tests (including collection), builds, linters, formatters, type checks, probes or reproducers.

@@ -1,25 +1,25 @@
 # Working with other reviewers
 
-## Paired review (only when assigned)
+## If you're paired
 
-After verifying the inventory, `create` one child with `request_key` and `purpose` both `correctness-review`. Supply only requirements and sources in `prompt`. Omit `inputs`. The plugin pins the entire range.
+After verifying the inventory, `create` one child with `correctness-review` as both `request_key` and `purpose`. Give them just the requirements and sources in `prompt`. Omit `inputs`. The plugin supplies the full range.
 
-Review the change independently. Await the child before publishing findings. Check its claims against current callers, defaults and existing checks. Combine findings by root cause.
+Review independently and wait for their answer before publishing findings. Check it against callers, defaults and existing checks. Leave one comment per root cause.
 
-## Other investigations
+## Who else could help?
 
-Delegate a specific question when independent evidence would help, especially for disputed or high-risk claims. Keep working on other paths.
+Ask for a second opinion when it would help settle a question, especially a disputed or high-risk one. Keep reviewing other paths while you wait.
 
-Use `create` with a stable `request_key`, `purpose` and a self-contained `prompt` with the question, sources and constraints. The plugin supplies roles and routes. Omit `developer_instructions` and execution overrides. For scoped code questions pass only `inputs.review_files` with unique path tokens from the inventory unless specified below.
+Use `create` with a stable `request_key` and `purpose`. Put the question, sources and constraints in a self-contained `prompt`. Omit `developer_instructions` and execution overrides. For scoped code questions, pass only `inputs.review_files` with unique path tokens from the inventory unless noted below.
 
-- Use `redundancy-review` for reuse, `startup-mode-contract` for ownership across startup modes, `convention-review` for a specific rule, or `test-audit` for test effectiveness.
-- For `independent-design`, follow `design-comparison.md` for requirements and isolation.
-- Other scoped questions need a descriptive purpose and `kind: github_reviewer.review`.
+- Use `redundancy-review` for reuse, `startup-mode-contract` for ownership across startup modes, `convention-review` for a specific rule or `test-audit` for what tests catch.
+- For `independent-design`, follow `design-comparison.md` to keep the comparison independent.
+- For other scoped questions, describe the purpose and set `kind: github_reviewer.review`.
 
-When Codenip is enabled for a changed diff, send one `codenip` coordinator the changed paths and current `inputs.pr_body` if available. It selects rules. Verify its advice yourself. Missing advice never blocks review.
+When Codenip is enabled for a changed diff, send one `codenip` coordinator the changed paths and, if available, the current `inputs.pr_body`. They'll select the rules. Verify their advice yourself. Missing advice never blocks review.
 
-## Resume
+## Picking up where you left off
 
-Before `await`, save open questions, owners, evidence and gaps in `review-plan.json`. Update the dashboard if progress changed. Await necessary results together unless an earlier result can advance the review.
+Before `await`, save open questions, owners, evidence and gaps in `review-plan.json`. Update the dashboard if progress changed. Wait for necessary results together unless one can help sooner.
 
-On return, match results to their assignment and revision. Cancel obsolete work. Reuse applicable evidence and check proposed changes yourself. Complete any missing essential checks or report the gap.
+Match each answer to its assignment and revision. Cancel obsolete work. Reuse evidence that still applies, verify proposed edits and finish essential checks or report the gap.
