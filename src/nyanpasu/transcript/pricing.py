@@ -40,6 +40,7 @@ DEEPSEEK_PRICES = {
 GEMINI_PRICES = {
     "gemini-4-carbon": TokenPrice(input=4, cached_input=0.20, cache_write=4, output=20),
     "gemini-4-neon": TokenPrice(input=3, cached_input=0.15, cache_write=3, output=15),
+    "gemini-helium": TokenPrice(input=1.5, cached_input=0.075, cache_write=1.5, output=7.5),
     "gemini-4-hydrogen": TokenPrice(input=1.5, cached_input=0.075, cache_write=1.5, output=7.5),
 }
 TOKEN_PRICES = {"openai": OPENAI_PRICES, "deepseek": DEEPSEEK_PRICES, "agy": GEMINI_PRICES}

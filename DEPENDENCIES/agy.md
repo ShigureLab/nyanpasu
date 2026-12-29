@@ -23,7 +23,7 @@ Keep `$HOME/.gemini` persistent. The Dashboard and memory extraction read `brain
 
 ## Estimated cost
 
-**Runtime → Usage** estimates the USD equivalent of Gemini 4 Carbon, Neon and Hydrogen calls linked to Nyanpasu tasks using [Gemini Standard API rates](https://aistudio.google.com/docs/pricing). The estimate includes cache reads and thinking tokens. When a context compaction record omits the model, Nyanpasu estimates its cost using the preceding planner response's model in the same session. Calls without a known model or matching rate remain unpriced.
+**Runtime → Usage** estimates the USD equivalent of Gemini Carbon, Neon, Helium and Hydrogen calls linked to Nyanpasu tasks using [Gemini Standard API rates](https://aistudio.google.com/docs/pricing). The estimate includes cache reads and thinking tokens. When a context compaction record omits the model, Nyanpasu estimates its cost using the preceding planner response's model in the same session. Calls without a known model or matching rate remain unpriced.
 
 ## Configuration
 
