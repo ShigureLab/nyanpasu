@@ -187,14 +187,16 @@ class GitHubEventsPoller:
         cycle = _DispatchCycle(limit)
 
         async def discover() -> None:
-            nonlocal cycle
             while True:
                 # Retry persisted work even when GitHub has no new activity.
                 self._journal_ready.set()
                 await self._scan(target_repos, "events", functools.partial(self._poll_repo, force_baseline=False))
                 first_scan.set()
                 await asyncio.sleep(interval)
-                cycle = _DispatchCycle(limit)
+                # An in-flight journal read can see events from the new scan.
+                # Keep its budget and deferred deliveries on the same cycle.
+                cycle.remaining = limit
+                cycle.retry_next_cycle.clear()
 
         async def observe_ci() -> None:
             while True:
@@ -211,12 +213,11 @@ class GitHubEventsPoller:
             while True:
                 await self._journal_ready.wait()
                 self._journal_ready.clear()
-                current = cycle
                 for repo in target_repos:
-                    if current.remaining == 0:
+                    if cycle.remaining == 0:
                         break
                     try:
-                        await self._dispatch_pending_repo_events(repo, wait_for_reviews=False, cycle=current)
+                        await self._dispatch_pending_repo_events(repo, wait_for_reviews=False, cycle=cycle)
                     except Exception:
                         logger.exception("journal dispatch failed repo={} action=skip_until_next_cycle", repo)
 
@@ -846,12 +847,21 @@ class GitHubEventsPoller:
                 logger.exception("journal dispatch failed repo={} delivery_id={}", repo, record.delivery_id)
                 _log_journal_decision(record, "failed", reason="dispatch_error", error=str(exc))
                 continue
+            # Charge the cycle that received the admission result, before yielding to SQLite.
             status = GitHubEventJournalStatus.COMPLETED
             if result.get("deferred"):
                 cycle.retry_next_cycle.add(record.delivery_id)
                 status = GitHubEventJournalStatus.PENDING
-            elif result.get("duplicate") or result.get("ignored"):
+            elif result.get("duplicate"):
+                duplicates += 1
                 status = GitHubEventJournalStatus.SKIPPED
+            elif result.get("ignored"):
+                ignored += 1
+                status = GitHubEventJournalStatus.SKIPPED
+            elif result.get("accepted"):
+                submitted += 1
+                if cycle.remaining is not None:
+                    cycle.remaining -= 1
             await to_thread.run_sync(
                 functools.partial(
                     self.store.mark_event_status,
@@ -861,14 +871,6 @@ class GitHubEventsPoller:
                 )
             )
             _log_journal_decision(record, status.value, reason="dispatch_finished", result=_compact_result(result))
-            if result.get("duplicate"):
-                duplicates += 1
-            elif result.get("ignored"):
-                ignored += 1
-            elif result.get("accepted"):
-                submitted += 1
-                if cycle.remaining is not None:
-                    cycle.remaining -= 1
         logger.info(
             "journal dispatch finished repo={} submitted={} duplicates={} ignored={} pending_seen={}",
             repo,

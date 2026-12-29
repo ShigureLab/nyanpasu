@@ -97,7 +97,7 @@ def _poller(tmp_path, *, observed=None, tracked=True):
         list_repo_events=lambda *_: [],
         list_pull_requests=lambda *_: [state["raw"]],
         list_pull_request_timeline=lambda *_: [],
-        get_pull_request=lambda *_: state["raw"],
+        get_pull_request=lambda config, repo, number: state["raw"] if number == 1 else _raw_pr(number=number),
         fetch_ci=fetch,
     )
     return poller, store, agent, state
@@ -301,22 +301,42 @@ async def test_dispatch_limit_survives_multiple_wakeups_with_ci_disabled(tmp_pat
 
 
 @pytest.mark.anyio
-async def test_deferred_delivery_retries_on_next_scan_without_new_activity(tmp_path, sleeps):
-    poller, _, agent, state = _poller(tmp_path, observed=_snapshot(failed=False))
+async def test_deferred_delivery_retries_on_next_scan_without_new_activity(tmp_path, sleeps, monkeypatch):
+    poller, store, agent, state = _poller(tmp_path, observed=_snapshot(failed=False))
     attempts = asyncio.Queue()
+    release = threading.Event()
+    reading = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    pending_events = store.pending_events
+
+    def read_pending(**kwargs):
+        loop.call_soon_threadsafe(reading.set)
+        release.wait(5)
+        return pending_events(**kwargs)
 
     async def submit(event):
         attempts.put_nowait(event.pr.number)
         return {"deferred": True} if event.pr.number == 2 else {"accepted": True}
 
+    monkeypatch.setattr(store, "pending_events", read_pending)
     agent.submit = submit
     async with _running(poller):
-        next_scan = await sleeps[600].get()
-        poller.list_pull_requests = lambda *_: [state["raw"], _raw_pr(number=2), _raw_pr(number=3)]
-        next_scan.set()
+        try:
+            # A journal read begun in the previous cycle sees new arrivals.
+            await reading.wait()
+            next_ci = await sleeps[120].get()
+            next_scan = await sleeps[600].get()
+            poller.list_pull_requests = lambda *_: [state["raw"], _raw_pr(number=2)]
+            next_scan.set()
+            next_scan = await sleeps[600].get()
+        finally:
+            release.set()
         assert await attempts.get() == 2
-        assert await attempts.get() == 3
-        (await sleeps[600].get()).set()
+        # A CI wakeup may dispatch PR 1, but must not retry PR 2 yet.
+        poller.fetch_ci = lambda config, pr: _snapshot(failed=pr.number == 1)
+        next_ci.set()
+        assert await attempts.get() == 1
+        next_scan.set()
         assert await attempts.get() == 2
 
 
