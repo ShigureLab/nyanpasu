@@ -10,6 +10,7 @@ const kinds = new Map<string, { label: string; tone: string; symbol: string }>([
   ['independent-design', { label: 'Independent design', tone: 'violet', symbol: '◇' }],
   ['module-review', { label: 'Module review', tone: 'blue', symbol: '▦' }],
   ['correctness-review', { label: 'Correctness review', tone: 'teal', symbol: '◎' }],
+  ['maintainability-review', { label: 'Maintainability review', tone: 'teal', symbol: '◎' }],
   ['test-audit', { label: 'Test audit', tone: 'amber', symbol: '◈' }],
 ]);
 const tones = ['violet', 'blue', 'amber', 'teal', 'rose'];

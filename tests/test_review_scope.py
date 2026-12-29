@@ -13,6 +13,7 @@ from fastapi import FastAPI
 from nyanpasu_memory.store import MemoryAccess
 
 from nyanpasu.agent import AgentService
+from nyanpasu.backends import Backend, Backends
 from nyanpasu.config import PluginsConfig, TaskPolicy
 from nyanpasu.control_tools import EmptyInput
 from nyanpasu.models import AgentContext, AgentTask, SubtaskRequest, TaskAction, WorkspaceRef
@@ -302,12 +303,28 @@ def test_non_utf8_inventory_paths_survive_persistence_without_collisions(tmp_pat
 
 
 @pytest.mark.anyio
-async def test_correctness_review_returns_independent_evidence_to_the_same_parent(tmp_path):
+async def test_retired_correctness_role_cannot_fall_back_to_a_generic_investigator(tmp_path):
+    task, *_ = scoped_task(tmp_path)
+    request = SubtaskRequest(
+        request_key="correctness-review",
+        purpose="correctness-review",
+        prompt="Check the contract",
+        inputs={"review_files": ["helper.py"]},
+    )
+    with pytest.raises(ValueError, match="main reviewer"):
+        await GitHubReviewerPlugin().prepare_subtask(task, request)
+
+
+@pytest.mark.anyio
+async def test_maintainability_review_returns_independent_evidence_to_the_same_parent(tmp_path):
     task, git, _, _ = scoped_task(tmp_path)
     config = _config(tmp_path, concurrency=1)
     config = config.model_copy(update={"memory": config.memory.model_copy(update={"enabled": True})})
-    kind = "github_reviewer.correctness-review"
-    config.tasks.kinds[kind] = TaskPolicy(execution={"model": "gpt-6.3-astra", "reasoning": "medium"})
+    kind = "github_reviewer.maintainability-review"
+    config.tasks.kinds["github_reviewer.review"] = TaskPolicy(
+        execution={"backend": "codex", "model": "gpt-6.3-astra", "reasoning": "xhigh"}
+    )
+    config.tasks.kinds[kind] = TaskPolicy(execution={"backend": "agy", "model": "gemini-4-neon", "reasoning": "xhigh"})
     inventory = build_inventory(config, task)
     previous = git("rev-parse", "HEAD^")
     task = task.model_copy(
@@ -318,15 +335,15 @@ async def test_correctness_review_returns_independent_evidence_to_the_same_paren
         }
     )
     request = {
-        "request_key": "correctness-review",
-        "purpose": "correctness-review",
-        "prompt": "Check the contract",
+        "request_key": "maintainability-review",
+        "purpose": "maintainability-review",
+        "prompt": "Support the new helper",
         "kind": task.kind,
-        "execution": {"model": "parent-model"},
+        "execution": {"backend": "codex", "model": "parent-model"},
     }
-    evidence = "The caller loses the original value."
+    evidence = "Both callers can share the helper instead of maintaining the same rule twice."
 
-    class Backend(FakeCodex):
+    class Reviewer(FakeCodex):
         async def run_turn(self, **kwargs):
             result = await super().run_turn(**kwargs)
             if kwargs["prompt"] == task.prompt:
@@ -339,10 +356,9 @@ async def test_correctness_review_returns_independent_evidence_to_the_same_paren
                 await agent.control.dispatch(child.task_id, "complete", {"summary": evidence})
             return result
 
-    backend = Backend()
-    agent = AgentService(
-        config, worktrees=FakeWorktrees(tmp_path / "worktrees"), backends=fake_backends(config, backend)
-    )
+    backend = Reviewer()
+    backends = Backends(config, {name: Backend(backend, Mock()) for name in ("codex", "agy")})
+    agent = AgentService(config, worktrees=FakeWorktrees(tmp_path / "worktrees"), backends=backends)
     plugin = GitHubReviewerPlugin()
     plugin.runtime = WebPluginRuntime(config=config, app=None, agent=agent)
     plugin.state_store = agent.store
@@ -353,6 +369,7 @@ async def test_correctness_review_returns_independent_evidence_to_the_same_paren
         (record,) = agent.store.subtasks(task.task_id)
         child = agent.store.task_request(record.task_id)
         assert child.kind == kind and child.execution == config.resolve_execution(kind)
+        assert [turn.backend for turn in backend.executions] == ["codex", "agy", "codex"]
         assert child.developer_instructions.count(review_testing_instructions().strip()) == 1
         assert child.workspace is not None
         assert child.workspace.revision == inventory["head_sha"]

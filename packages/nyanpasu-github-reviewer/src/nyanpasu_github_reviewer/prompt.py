@@ -187,7 +187,7 @@ def build_review_prompt(
         )
     lines.append(f"Worktree: {worktree}")
     if paired_review:
-        lines.append("You're paired with a correctness reviewer. Start correctness-review once (review-workflow.md).")
+        lines.append("Start one maintainability-review for this range (review-workflow.md). You own correctness.")
     if config.codenip_skill is not None and previous != pr.head_sha:
         lines.append("Codenip is enabled for this change (see review-workflow.md).")
     if review_delta is not None:

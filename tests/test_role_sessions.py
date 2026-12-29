@@ -21,10 +21,10 @@ from tests.test_subtask_state import CONFIG, finish, request, root
 
 
 @pytest.mark.anyio
-async def test_correctness_session_survives_restart_but_uses_new_checkout_and_assignment(tmp_path):
+async def test_maintainability_session_survives_restart_but_uses_new_checkout_and_assignment(tmp_path):
     task, git, _, _ = scoped_task(tmp_path)
     config = _config(tmp_path)
-    config.tasks.kinds["github_reviewer.correctness-review"] = TaskPolicy(execution={"model": "reviewer"})
+    config.tasks.kinds["github_reviewer.maintainability-review"] = TaskPolicy(execution={"model": "reviewer"})
     assert task.workspace is not None
     repo = task.workspace.local_path
     runs = []
@@ -35,7 +35,7 @@ async def test_correctness_session_survives_restart_but_uses_new_checkout_and_as
             result = await super().run_turn(**kwargs)
             prompt = kwargs["prompt"]
             if prompt == "review":
-                request = {"purpose": "correctness-review", "request_key": "check", "prompt": "Verify helper"}
+                request = {"purpose": "maintainability-review", "request_key": "check", "prompt": "Verify helper"}
                 child = await agent.control.dispatch(task.task_id, "create", request)
                 await agent.control.dispatch(task.task_id, "await", {"task_ids": [child["task_id"]]})
             elif "Pinned assignment:" in prompt:

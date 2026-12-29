@@ -156,7 +156,7 @@ async def test_paired_review_only_for_configured_new_ranges(tmp_path, monkeypatc
     plugin = _plugin(tmp_path)
     if enabled:
         assert plugin.runtime is not None
-        plugin.runtime.config.tasks.kinds["github_reviewer.correctness-review"] = TaskPolicy()
+        plugin.runtime.config.tasks.kinds["github_reviewer.maintainability-review"] = TaskPolicy()
     _stub_github(monkeypatch, files=files)
     if previous:
         module = importlib.import_module("nyanpasu_github_reviewer.plugin")
@@ -166,7 +166,7 @@ async def test_paired_review_only_for_configured_new_ranges(tmp_path, monkeypatc
 
     prepared = await plugin.prepare_task(_task(plugin, "synchronize", "head-b"), (), None)
 
-    assert ("correctness-review" in prepared.prompt) is paired
+    assert ("maintainability-review" in prepared.prompt) is paired
     assert prepared.metadata["review_from_sha"] == ("head-a" if previous == "head-a" else "base-a")
 
 
@@ -669,7 +669,7 @@ def test_explicit_review_requests_on_same_head_remain_admissible(tmp_path, monke
 def test_requested_perspective_rechecks_active_users_and_reopens_same_head(tmp_path, monkeypatch):
     plugin = _plugin(tmp_path)
     assert plugin.runtime is not None
-    plugin.runtime.config.tasks.kinds["github_reviewer.correctness-review"] = TaskPolicy()
+    plugin.runtime.config.tasks.kinds["github_reviewer.maintainability-review"] = TaskPolicy()
     raw = _pr_payload("review_requested", "head-b") | {"requested_reviewer": {"login": "ada"}}
     event = parse_github_event("pull_request", "new-perspective", raw, agent_login="review-bot")
     task = _admit(plugin, plugin.event_to_task(event))
@@ -697,7 +697,7 @@ def test_requested_perspective_rechecks_active_users_and_reopens_same_head(tmp_p
     assert prepared.metadata["reviewer_scope"]["requested"] == ["Ada", "Lin"]
     assert prepared.metadata["pull_request_author"] == "author"
     assert "Ada, Lin" in prepared.prompt and "unchanged head" in prepared.prompt
-    assert "correctness-review" not in prepared.prompt
+    assert "maintainability-review" not in prepared.prompt
     assert "Never speak for them" in prepared.prompt and "This range was reviewed" not in prepared.prompt
     assert prepared.metadata["review_from_sha"] == "base-a"
     _stub_github(monkeypatch, labels=[], requested_reviewers=[{"login": "Lin"}])

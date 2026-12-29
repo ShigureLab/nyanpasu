@@ -2,9 +2,9 @@
 
 ## If you're paired
 
-After verifying the inventory, `create` one child with `correctness-review` as both `request_key` and `purpose`. Give them just the requirements and sources in `prompt`. Omit `inputs`. The plugin supplies the full range.
+After verifying the inventory, `create` one child with `maintainability-review` as both `request_key` and `purpose`. Give them just the requirements and sources in `prompt`. Omit `inputs`. The plugin supplies the full range.
 
-Review independently and wait for their answer before publishing findings. Check it against callers, defaults and existing checks. Leave one comment per root cause.
+Check correctness yourself while they look at long-term maintenance. Before publishing findings, wait for their answer and verify the cost and tradeoffs against real callers. Leave one comment per root cause.
 
 ## Who else could help?
 
