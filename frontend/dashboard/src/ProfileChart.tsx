@@ -120,7 +120,7 @@ type ChartProps = AxisProps & {
 
 export function StreamChart(props: ChartProps) {
   const { bounds, view, onView, lanes, events, links, selected, onSelect } = props;
-  const { width, ruler, cursor, gestures } = useProfileAxis(props);
+  const { width, ruler, cursor, brushDuration, gestures } = useProfileAxis(props);
   const axis = scale(view);
   const { left, rect, visible, intersects } = axis;
   const streams = lanes.flatMap((lane) => lane.tasks);
@@ -205,6 +205,9 @@ export function StreamChart(props: ChartProps) {
         {streams.some((s) => s.calls.length > 0) && (
           <TokenTrack streams={streams} view={view} width={width} />
         )}
+        <div className="profile-grid brush-label">
+          <span ref={brushDuration} />
+        </div>
       </div>
       <div className="profile-plot" onPointerLeave={() => setHover(undefined)}>
         {layout.rows.map((row) => (

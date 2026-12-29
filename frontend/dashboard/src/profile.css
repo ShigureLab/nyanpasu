@@ -695,6 +695,27 @@
   border-left: 2px dashed var(--marker);
   z-index: 2;
 }
+.brush-label {
+  display: none;
+  position: absolute;
+  top: 100%;
+  pointer-events: none;
+}
+.profile-chart[style*='--brush'] .brush-label {
+  display: grid;
+}
+.brush-label span {
+  grid-column: 2;
+  justify-self: safe end;
+  margin-right: calc(100% - var(--brush) - var(--brush-size));
+  padding-inline: 5px;
+  border-radius: 0 0 4px 4px;
+  background: var(--accent);
+  color: var(--surface);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
 .profile-chart[style*='--brush'] .plot-guides::after {
   content: '';
   position: absolute;

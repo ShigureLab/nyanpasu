@@ -23,6 +23,7 @@ export function useProfileAxis({ bounds, view, onView }: AxisProps) {
   const ruler = useRef<HTMLDivElement>(null);
   const chart = useRef<HTMLDivElement>(null);
   const cursor = useRef<HTMLSpanElement>(null);
+  const brushDuration = useRef<HTMLSpanElement>(null);
   const [width, setWidth] = useState(0);
   const span = view.end - view.start;
   const total = bounds.end - bounds.start;
@@ -92,8 +93,10 @@ export function useProfileAxis({ bounds, view, onView }: AxisProps) {
       if (from.pan) {
         onView(timeWindow(bounds, from.start + (x - from.x) * total, span));
       } else {
+        const size = Math.abs(x - from.x);
         el.style.setProperty('--brush', Math.min(x, from.x) * 100 + '%');
-        el.style.setProperty('--brush-size', Math.abs(x - from.x) * 100 + '%');
+        el.style.setProperty('--brush-size', size * 100 + '%');
+        brushDuration.current!.textContent = elapsed(size * span);
       }
     } else if (
       e.clientX >= rect.left &&
@@ -127,6 +130,7 @@ export function useProfileAxis({ bounds, view, onView }: AxisProps) {
   return {
     ruler,
     cursor,
+    brushDuration,
     width,
     gestures: {
       ref: chart,

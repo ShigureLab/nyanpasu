@@ -24,7 +24,9 @@ Codex instructions come directly from the native rollout. For Antigravity and Cl
 
 **Events** links triggers, merged inputs and acknowledged live steering to colored admission ticks. Hover a tick or table row to see the event and its timing relative to the backend turn starts. A numbered block groups nearby events. Click to zoom in or cycle through coincident events.
 
-Scroll vertically anywhere on the chart to browse rows. Over the time axis, scroll horizontally to pan, pinch or hold Ctrl while scrolling to zoom at the pointer, or drag to zoom into a range. Drag the overview window to pan and choose **Fit** to reset.
+Drag across the timeline to see the duration in the upper-right corner of the selection. Release to zoom in.
+
+Scroll vertically anywhere on the chart to browse rows. To pan, scroll horizontally over the time axis or drag the overview window. To zoom at the pointer, pinch or hold Ctrl while scrolling. Choose **Fit** to reset.
 
 **Launch** marks a subtask's admission on its parent's row. Hover to trace the child and see its queue and first-turn delays. Click a grouped launch to zoom. Amber **Wait** ranges show the scheduler's wait for all or any of the listed children. Short waits have a pause marker. Hover or select a wait to highlight its children and see which finished before or during it. Return arrows mark completions during that wait. Turn details separate the end of the wait from the next model turn.
 
