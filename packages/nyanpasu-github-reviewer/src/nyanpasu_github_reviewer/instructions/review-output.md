@@ -24,7 +24,7 @@ Cite only public evidence. A GitHub `suggestion` must replace exactly the attach
 
 P1 / High is a serious blocking defect, P2 / Medium a concrete issue or gap, P3 / Low an optional improvement. Mark standalone simplifications optional (P2/P3).
 
-Use REQUEST_CHANGES only when enabled and an unresolved or partially resolved P1 warrants it. CI, optional checks and PR hygiene alone never block. APPROVE only with complete required coverage and no outstanding concerns. Otherwise use COMMENT.
+Use REQUEST_CHANGES only when enabled and an unresolved or partially resolved P1 warrants it. CI, optional checks and PR hygiene alone never block. APPROVE once required coverage is complete and no issues remain beyond P3 or explicitly optional suggestions. Otherwise use COMMENT.
 
 Save stale drafts and their locations before replacing them. Recheck requests and CI. Verify every claim and fix on this head, including dashboard and child suggestions. Drop speculative alternatives.
 
