@@ -309,11 +309,12 @@ def test_non_utf8_inventory_paths_survive_persistence_without_collisions(tmp_pat
 
 
 @pytest.mark.anyio
-async def test_retired_correctness_role_cannot_fall_back_to_a_generic_investigator(tmp_path):
+@pytest.mark.parametrize("purpose", ["correctness-review", "maintainability-review"])
+async def test_retired_review_role_cannot_fall_back_to_a_generic_investigator(tmp_path, purpose):
     task, *_ = scoped_task(tmp_path)
     request = SubtaskRequest(
-        request_key="correctness-review",
-        purpose="correctness-review",
+        request_key=purpose,
+        purpose=purpose,
         prompt="Check the contract",
         inputs={"review_files": ["helper.py"]},
     )
@@ -322,15 +323,16 @@ async def test_retired_correctness_role_cannot_fall_back_to_a_generic_investigat
 
 
 @pytest.mark.anyio
-async def test_maintainability_review_returns_independent_evidence_to_the_same_parent(tmp_path):
+async def test_codenip_returns_results_to_the_same_reviewer_across_backends(tmp_path):
     task, git, _, _ = scoped_task(tmp_path)
     config = _config(tmp_path, concurrency=1)
     config = config.model_copy(update={"memory": config.memory.model_copy(update={"enabled": True})})
-    kind = "github_reviewer.maintainability-review"
+    skill, _ = codenip_skill(tmp_path)
+    kind = "github_reviewer.codenip"
     config.tasks.kinds["github_reviewer.review"] = TaskPolicy(
-        execution={"backend": "codex", "model": "gpt-6.3-astra", "reasoning": "xhigh"}
+        execution={"backend": "agy", "model": "gemini-4-neon", "reasoning": "xhigh"}
     )
-    config.tasks.kinds[kind] = TaskPolicy(execution={"backend": "agy", "model": "gemini-4-neon", "reasoning": "xhigh"})
+    config.tasks.kinds[kind] = TaskPolicy(execution={"backend": "codex", "model": "gpt-6.2-sol", "reasoning": "medium"})
     inventory = build_inventory(config, task)
     previous = git("rev-parse", "HEAD^")
     task = task.model_copy(
@@ -341,13 +343,15 @@ async def test_maintainability_review_returns_independent_evidence_to_the_same_p
         }
     )
     request = {
-        "request_key": "maintainability-review",
-        "purpose": "maintainability-review",
-        "prompt": "Support the new helper",
+        "request_key": "codenip",
+        "purpose": "codenip",
+        "prompt": "Select rules",
+        "inputs": {"review_files": ["helper.py"]},
+        "memory_enabled": False,
         "kind": task.kind,
-        "execution": {"backend": "codex", "model": "parent-model"},
+        "execution": {"backend": "agy", "model": "parent-model"},
     }
-    evidence = "Both callers can share the helper instead of maintaining the same rule twice."
+    evidence = "No rules apply to the helper."
 
     class Reviewer(FakeCodex):
         async def run_turn(self, **kwargs):
@@ -365,7 +369,7 @@ async def test_maintainability_review_returns_independent_evidence_to_the_same_p
     backend = Reviewer()
     backends = Backends(config, {name: Backend(backend, Mock()) for name in ("codex", "agy")})
     agent = AgentService(config, worktrees=FakeWorktrees(tmp_path / "worktrees"), backends=backends)
-    plugin = GitHubReviewerPlugin()
+    plugin = GitHubReviewerPlugin(GitHubReviewerConfig(codenip_skill=skill))
     plugin.runtime = WebPluginRuntime(config=config, app=None, agent=agent)
     plugin.state_store = agent.store
     agent.add_subtask_preparer(plugin.id, plugin.prepare_subtask)
@@ -375,14 +379,14 @@ async def test_maintainability_review_returns_independent_evidence_to_the_same_p
         (record,) = agent.store.subtasks(task.task_id)
         child = agent.store.task_request(record.task_id)
         assert child.kind == kind and child.execution == config.resolve_execution(kind)
-        assert [turn.backend for turn in backend.executions] == ["codex", "agy", "codex"]
+        assert [turn.backend for turn in backend.executions] == ["agy", "codex", "agy"]
         assert child.developer_instructions.count(review_testing_instructions().strip()) == 1
         assert child.workspace is not None
         assert child.workspace.revision == inventory["head_sha"]
         assert child.memory == MemoryAccess()
         assignment = json.loads(child.prompt.split("Pinned assignment:\n")[1])
         assert assignment["review_from_sha"] == previous
-        assert assignment["review_files"] == [item["path"] for item in inventory["files"]]
+        assert assignment["review_files"] == ["helper.py"]
         first, worker, resumed = backend.calls
         assert first[0] != worker[0] and worker[1] is None
         assert resumed == (first[0], backend.new_session_id)

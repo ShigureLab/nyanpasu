@@ -1313,7 +1313,8 @@ async def test_review_notices_queued_during_preparation_are_steered_as_one_batch
     monkeypatch.setattr(backend, "run_turn", run_turn)
     monkeypatch.setattr(backend, "steer_turn", send)
     agent, plugin, _, head = _review_setup(tmp_path, monkeypatch, codex=backend)
-    agent.config.tasks.kinds["github_reviewer.maintainability-review"] = TaskPolicy()
+    assert plugin.config is not None
+    plugin.config = plugin.config.model_copy(update={"codenip_skill": tmp_path / "SKILL.md"})
     head["files"] = [{"path": "helper.py"}]
     head["reviewers"] = ["Ada"]
     plugin.bind_runtime(agent)
@@ -1366,8 +1367,8 @@ async def test_review_notices_queued_during_preparation_are_steered_as_one_batch
                 assert (thread, turn) == ("thread", "1")
                 assert "Lin" in text and "Ada" not in text and "ada" not in text
                 assert "check details" in text and "#details" in text
-                assert calls[0].count("maintainability-review") == 1
-                assert "Worktree" not in text and "maintainability-review" not in text
+                assert calls[0].count("codenip") == 1
+                assert "Worktree" not in text and "codenip" not in text
             else:
                 send.assert_not_awaited()
             if scenario == "accepted":

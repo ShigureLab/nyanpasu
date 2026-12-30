@@ -21,10 +21,11 @@ from tests.test_subtask_state import CONFIG, finish, request, root
 
 
 @pytest.mark.anyio
-async def test_maintainability_session_survives_restart_but_uses_new_checkout_and_assignment(tmp_path):
+async def test_codenip_session_survives_restart_but_uses_new_checkout_and_assignment(tmp_path):
     task, git, _, _ = scoped_task(tmp_path)
     config = _config(tmp_path)
-    config.tasks.kinds["github_reviewer.maintainability-review"] = TaskPolicy(execution={"model": "reviewer"})
+    skill, _ = codenip_skill(tmp_path)
+    config.tasks.kinds["github_reviewer.codenip"] = TaskPolicy(execution={"model": "reviewer"})
     assert task.workspace is not None
     repo = task.workspace.local_path
     runs = []
@@ -35,7 +36,12 @@ async def test_maintainability_session_survives_restart_but_uses_new_checkout_an
             result = await super().run_turn(**kwargs)
             prompt = kwargs["prompt"]
             if prompt == "review":
-                request = {"purpose": "maintainability-review", "request_key": "check", "prompt": "Verify helper"}
+                request = {
+                    "purpose": "codenip",
+                    "request_key": "check",
+                    "prompt": "Select rules",
+                    "inputs": {"review_files": ["helper.py"]},
+                }
                 child = await agent.control.dispatch(task.task_id, "create", request)
                 await agent.control.dispatch(task.task_id, "await", {"task_ids": [child["task_id"]]})
             elif "Pinned assignment:" in prompt:
@@ -65,7 +71,7 @@ async def test_maintainability_session_survives_restart_but_uses_new_checkout_an
         )
         backend = Backend()
         agent = AgentService(config, backends=fake_backends(config, backend))
-        plugin = GitHubReviewerPlugin()
+        plugin = GitHubReviewerPlugin(GitHubReviewerConfig(codenip_skill=skill))
         plugin.runtime = WebPluginRuntime(config=config, app=None, agent=agent)
         plugin.state_store = agent.store
         agent.add_subtask_preparer(plugin.id, plugin.prepare_subtask)

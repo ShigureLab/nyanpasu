@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from nyanpasu.targets import ExecutionOverride
 from nyanpasu_github_reviewer.prompt import review_testing_instructions
 from nyanpasu_github_reviewer.scope import build_inventory
 
@@ -16,8 +15,6 @@ if TYPE_CHECKING:
     from nyanpasu.models import AgentTask, SubtaskRequest
 
 INSTRUCTIONS = Path(__file__).with_name("instructions")
-MAINTAINABILITY_REVIEW = "maintainability-review"
-MAINTAINABILITY_KIND = f"github_reviewer.{MAINTAINABILITY_REVIEW}"
 
 
 class Requirement(BaseModel):
@@ -38,18 +35,6 @@ class DesignInputs(BaseModel):
 
 def prepare_reference(config: NyanpasuConfig, parent: AgentTask, request: SubtaskRequest) -> SubtaskRequest:
     """Pin common inputs after the reviewer decides that a reference is useful."""
-    if request.purpose == MAINTAINABILITY_REVIEW:
-        if MAINTAINABILITY_KIND not in config.tasks.kinds:
-            raise ValueError("paired review is not configured")
-        return request.model_copy(
-            update={
-                "kind": MAINTAINABILITY_KIND,
-                "execution": ExecutionOverride(),
-                "workspace_mode": "worktree",
-                "memory_enabled": False,
-                "developer_instructions": (INSTRUCTIONS / f"{request.purpose}.md").read_text(),
-            }
-        )
     if request.purpose != "independent-design":
         role = "test-review.md" if request.purpose == "test-audit" else "investigator.md"
         instructions = (INSTRUCTIONS / role).read_text()

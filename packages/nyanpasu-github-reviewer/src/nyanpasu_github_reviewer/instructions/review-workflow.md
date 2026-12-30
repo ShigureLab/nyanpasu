@@ -1,13 +1,5 @@
 # Working with other reviewers
 
-## If you're paired
-
-After verifying the inventory, `create` one child with `maintainability-review` as both `request_key` and `purpose`. Give them just the requirements and sources in `prompt`. Omit `inputs`. The plugin supplies the full range.
-
-Check correctness yourself while they look at long-term maintenance. Before publishing findings, wait for their answer and verify the cost and tradeoffs against real callers. Leave one comment per root cause.
-
-## Who else could help?
-
 Ask for a second opinion when it would help settle a question, especially a disputed or high-risk one. Keep reviewing other paths while you wait.
 
 Use `create` with a stable `request_key` and `purpose`. Put the question, sources and constraints in a self-contained `prompt`. Omit `developer_instructions` and execution overrides. For scoped code questions, pass only `inputs.review_files` with unique path tokens from the inventory unless noted below.

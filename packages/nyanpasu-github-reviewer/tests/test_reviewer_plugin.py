@@ -143,7 +143,7 @@ async def test_preparation_uses_current_pr_head_for_merged_events(tmp_path: Path
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    "enabled,files,previous,paired",
+    "enabled,files,previous,required",
     [
         (False, ("a.py",), None, False),
         (True, (), None, False),
@@ -152,11 +152,14 @@ async def test_preparation_uses_current_pr_head_for_merged_events(tmp_path: Path
         (True, ("a.py",), "head-b", False),
     ],
 )
-async def test_paired_review_only_for_configured_new_ranges(tmp_path, monkeypatch, enabled, files, previous, paired):
+async def test_codenip_only_for_configured_new_ranges(tmp_path, monkeypatch, enabled, files, previous, required):
     plugin = _plugin(tmp_path)
+    assert plugin.runtime is not None and plugin.config is not None
+    # Old configuration must not bring back either retired reviewer.
+    for role in ("maintainability-review", "correctness-review"):
+        plugin.runtime.config.tasks.kinds[f"github_reviewer.{role}"] = TaskPolicy()
     if enabled:
-        assert plugin.runtime is not None
-        plugin.runtime.config.tasks.kinds["github_reviewer.maintainability-review"] = TaskPolicy()
+        plugin.config = plugin.config.model_copy(update={"codenip_skill": tmp_path / "SKILL.md"})
     _stub_github(monkeypatch, files=files)
     if previous:
         module = importlib.import_module("nyanpasu_github_reviewer.plugin")
@@ -166,7 +169,8 @@ async def test_paired_review_only_for_configured_new_ranges(tmp_path, monkeypatc
 
     prepared = await plugin.prepare_task(_task(plugin, "synchronize", "head-b"), (), None)
 
-    assert ("maintainability-review" in prepared.prompt) is paired
+    assert ("codenip" in prepared.prompt) is required
+    assert "maintainability-review" not in prepared.prompt and "correctness-review" not in prepared.prompt
     assert prepared.metadata["review_from_sha"] == ("head-a" if previous == "head-a" else "base-a")
 
 
@@ -236,7 +240,7 @@ async def test_followup_reports_title_and_only_new_commits(tmp_path, monkeypatch
     assert prepared.prompt == "\n".join([*lines, edit.prompt])
     assert prepared.metadata["reviewer_scope"]["requested"] == ["Ada"]
     inventory = await plugin.review_inventory_control(prepared, EmptyInput())
-    assert inventory["required_subtasks"] == ([] if same_review else ["maintainability-review", "codenip"])
+    assert inventory["required_subtasks"] == ([] if same_review else ["codenip"])
 
 
 @pytest.mark.anyio
@@ -686,8 +690,8 @@ def test_explicit_review_requests_on_same_head_remain_admissible(tmp_path, monke
 
 def test_requested_perspective_rechecks_active_users_and_reopens_same_head(tmp_path, monkeypatch):
     plugin = _plugin(tmp_path)
-    assert plugin.runtime is not None
-    plugin.runtime.config.tasks.kinds["github_reviewer.maintainability-review"] = TaskPolicy()
+    assert plugin.config is not None
+    plugin.config = plugin.config.model_copy(update={"codenip_skill": tmp_path / "SKILL.md"})
     raw = _pr_payload("review_requested", "head-b") | {"requested_reviewer": {"login": "ada"}}
     event = parse_github_event("pull_request", "new-perspective", raw, agent_login="review-bot")
     task = _admit(plugin, plugin.event_to_task(event))
@@ -715,7 +719,7 @@ def test_requested_perspective_rechecks_active_users_and_reopens_same_head(tmp_p
     assert prepared.metadata["reviewer_scope"]["requested"] == ["Ada", "Lin"]
     assert prepared.metadata["pull_request_author"] == "author"
     assert "Ada, Lin" in prepared.prompt and "unchanged head" in prepared.prompt
-    assert "maintainability-review" not in prepared.prompt
+    assert "codenip" not in prepared.prompt
     assert "without speaking for them" in prepared.developer_instructions
     assert "This range was reviewed" not in prepared.prompt
     assert prepared.metadata["review_from_sha"] == "base-a"
