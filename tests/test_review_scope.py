@@ -153,7 +153,8 @@ async def test_re_review_uses_published_verified_range_and_delivers_removed_path
     range_arg = prepared.prompt.split("git diff ", 1)[1].splitlines()[0]
     assert range_arg == f"{previous['head_sha']}..{head}"
     assert set(git("diff", "--name-only", range_arg).splitlines()) == {"helper.py", "demos/result.json"}
-    assert prepared.prompt == f"请跟进以下更新：\n新增改动：git diff {range_arg}"
+    assert prepared.prompt.splitlines()[:2] == ["请跟进以下更新：", f"新增改动：git diff {range_arg}"]
+    assert "当前 SHA 上提交正式 review" in prepared.prompt and "即使结论不变" in prepared.prompt
     plugin.state_store = Mock()
     result = await plugin.review_inventory_control(prepared, EmptyInput())
     assert result["open_findings"] == [{"id": "F1", **finding}]
@@ -182,7 +183,9 @@ async def test_re_review_uses_published_verified_range_and_delivers_removed_path
     read.side_effect = ValueError("dashboard has visible drift")
     fallback = await plugin.prepare_task(task, (), context)
     assert fallback.action is TaskAction.RUN and fallback.metadata["review_inventory"] == inventory
-    assert fallback.prompt == f"请跟进以下更新：\n完整审查范围：{head} 相对 main 的改动。"
+    assert fallback.prompt == prepared.prompt.replace(
+        f"新增改动：git diff {range_arg}", f"完整审查范围：{head} 相对 main 的改动。"
+    )
     assert fallback.metadata["review_from_sha"] == base
 
 

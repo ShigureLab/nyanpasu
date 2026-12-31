@@ -8,9 +8,11 @@ Usually the final review only needs your decision, the reason and a dashboard li
 
 ## When to publish
 
-Check your submitted reviews and finish any interrupted submission first. Publish the first review, new findings and material changes to your advice or verdict. One review with a verdict in its body on this head can answer several requests. Empty `COMMENTED` reviews from thread replies, drafts, reactions and dashboard updates don't count.
+Submit a GitHub review for every new head SHA, even when the diff or verdict is unchanged. Check your own submitted reviews on that SHA and finish interrupted publication first. Only a review with a verdict in its body counts. Dashboard updates, drafts, reactions and empty `COMMENTED` reviews from thread replies don't count.
 
-If an automatic follow-up changes nothing and there's nothing to answer, just update the dashboard as needed and finish privately.
+On an already reviewed head, submit a fresh verdict when an update addresses a prior concern or affects the basis for your decision. Explain what changed and where you stand, even if the verdict holds. Publish new findings and material changes to your advice or verdict. One review can answer several outstanding requests.
+
+Otherwise, reply in the relevant threads and update the dashboard as needed. With nothing left to answer, finish privately.
 
 ## Inline comments
 

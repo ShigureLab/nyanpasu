@@ -157,9 +157,9 @@ Discovery lists recent PRs without a direct-base filter and also scans every ope
 
 Each task pins a review inventory, including the direct base ref and merge-base. Its `inventory_id` stays unchanged when the target advances without changing the effective diff. The Dashboard source and scope use that inventory ID so a retarget or changed merge-base cannot reuse a head-only scope record. The root reviewer calls the task-control action `review-verify` immediately before publication to recheck current eligibility and the comparison range. A mismatch requires a new review run; a recovered inventory from before range tracking also requires a new run. This verifies the observed GitHub state, not an atomic lock across a later GitHub write.
 
-Before queuing an automatic code follow-up, the service can skip a base refresh for both stacked and ordinary PRs. It compares against a completed review on the same base branch. A base advance qualifies when the PR diff is identical or Git reproduces the exact result of a clean rebase or upstream merge. The service verifies each merge when a poll spans several refreshes. Conflicts, extra changes, explicit requests and unfinished review still get normal coverage. CI follow-ups still track the current head.
+The service can skip a base-only update when a completed review covers the same head SHA, base branch and merge-base. A rebase or upstream merge that changes the head requires a fresh review even if the PR diff is identical.
 
-Existing dashboards retain their embedded definitions until the next warranted update selects the bundled profile. On that update, use the source supplied by the service and reconcile scope against the new inventory. A metadata-only update with unchanged scope and verified completed publication follows the normal silence rule. Stack review findings belong to the layer introducing them; approving a layer does not establish that the whole stack is ready to merge.
+Existing dashboards retain their embedded definitions until the next warranted update selects the bundled profile. On that update, use the source supplied by the service and reconcile scope against the new inventory. Stack review findings belong to the layer introducing them. Approving a layer does not establish that the whole stack is ready to merge.
 
 ## Review Dashboard
 
@@ -324,7 +324,7 @@ pending -> skipped
 
 Reviewer tasks opt into core coalescing. An incoming synchronize event can join a compatible review for the same PR for as long as that review is still queued. Other incoming events use the configured coalescing window. The plugin prepares the merged task using all its triggers and the current GitHub PR state. A PR creation event and a synchronize event can therefore become one initial turn at the current head. Coalescing never embeds complete task prompts and does not force an initial task into follow-up mode merely because another task is queued.
 
-Automatic follow-up events should not post noise. If an existing unresolved thread already covers the issue and the new event adds no new evidence or decision, the review turn may be skipped or summarized internally. Explicit user mentions and review-thread replies still deserve a GitHub-visible response when relevant.
+When publication is enabled, every new PR head SHA needs a submitted GitHub review, even if the verdict stands. A dashboard update or a review on an older commit cannot satisfy this requirement. On the same head, give a fresh verdict when an update addresses an earlier concern or affects the basis for the decision. Explicit review requests still require a submitted review. Other follow-ups can stay quiet when there is nothing new to report or answer.
 
 ### Known Limits
 

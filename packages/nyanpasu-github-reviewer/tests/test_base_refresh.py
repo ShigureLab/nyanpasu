@@ -13,19 +13,15 @@ from nyanpasu_github_reviewer.models import PullRequestRef
     ("update", "expected"),
     [
         ("base_only", True),
-        ("rebase", True),
-        ("rebase_shared_file", True),
-        ("merge", True),
-        ("merge_chain", True),
-        ("conflict_resolution", False),
-        ("extra_merge_change", False),
-        ("local_commit", False),
-        ("merge_then_local_commit", False),
+        ("changed_merge_base", False),
+        ("rebase", False),
+        ("merge", False),
+        ("empty_commit", False),
     ],
 )
 def test_reviewed_base_refresh_with_real_git(tmp_path, update, expected):
-    def git(*args, check=True):
-        return subprocess.run(["git", *args], cwd=tmp_path, capture_output=True, text=True, check=check)
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=tmp_path, capture_output=True, text=True, check=True)
 
     def commit(path, content):
         (tmp_path / path).write_text(content)
@@ -37,40 +33,21 @@ def test_reviewed_base_refresh_with_real_git(tmp_path, update, expected):
     git("config", "user.name", "Refresh fixture")
     git("config", "user.email", "fixture@example.com")
     git("config", "commit.gpgsign", "false")
-    original = "".join(f"line {index}\n" for index in range(20))
-    old_base = commit("shared.txt", original)
+    old_base = commit("base.txt", "base")
     git("checkout", "-b", "feature")
-    old_head = commit("shared.txt", original.replace("line 18", "feature"))
+    first = commit("feature.txt", "first")
+    old_head = commit("feature.txt", "second")
     git("checkout", "main")
-    if update in {"merge_chain", "rebase_shared_file"}:
-        upstream = original.replace("line 1\n", "upstream\n")
-        base = commit("shared.txt", upstream)
-        if git("merge-tree", "--write-tree", old_head, base, check=False).returncode:
-            pytest.skip("clean merge-tree is unavailable in this Git")
-    elif update == "conflict_resolution":
-        base = commit("shared.txt", original.replace("line 18", "upstream"))
-    else:
-        base = commit("upstream.txt", "upstream\n")
+    if update == "changed_merge_base":
+        git("merge", "--ff-only", first)
+    base = commit("upstream.txt", "upstream")
     git("checkout", "feature")
-    if update in {"rebase", "rebase_shared_file"}:
+    if update == "rebase":
         git("rebase", "main")
-    elif update == "local_commit":
-        commit("feature.txt", "new change\n")
-    elif update == "conflict_resolution":
-        assert git("merge", "--no-edit", "main", check=False).returncode == 1
-        commit("shared.txt", original.replace("line 18", "resolved"))
-    elif update == "extra_merge_change":
-        git("merge", "--no-commit", "--no-ff", "main")
-        commit("feature.txt", "extra merge change\n")
-    elif update != "base_only":
+    elif update == "merge":
         git("merge", "--no-edit", "main")
-        if update == "merge_then_local_commit":
-            commit("feature.txt", "new change\n")
-        if update == "merge_chain":
-            git("checkout", "main")
-            base = commit("shared.txt", upstream.replace("line 4", "more upstream"))
-            git("checkout", "feature")
-            git("merge", "--no-edit", "main")
+    elif update == "empty_commit":
+        git("commit", "--allow-empty", "-m", "new head")
 
     head = git("rev-parse", "HEAD").stdout.strip()
     pr = PullRequestRef(

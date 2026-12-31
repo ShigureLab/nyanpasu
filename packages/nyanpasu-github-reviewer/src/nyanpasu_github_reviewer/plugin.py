@@ -288,18 +288,14 @@ class GitHubReviewerPlugin:
         return event.model_copy(update={"pr": live, "after_sha": event.after_sha or live.head_sha}), None
 
     def _is_base_refresh(self, event: ReviewEvent, pr: PullRequestRef) -> bool:
-        trigger = review_trigger(event)
-        changes = event.raw.get("changes") or {}
+        changes = event.raw.get("changes")
         if (
-            pr.state != "open"
+            review_trigger(event).kind != "pull_request_edited"
+            or not isinstance(changes, dict)
+            or changes.keys() != {"base"}
+            or pr.state != "open"
             or pr.draft
             or not self._repo_allows_base_branch(pr)
-            or not isinstance(changes, dict)
-            or changes.keys() - {"base"}
-            or not (
-                trigger.kind in {"pull_request_synchronize", "push_pull_request"}
-                or (trigger.kind == "pull_request_edited" and changes.keys() == {"base"})
-            )
             or (event.after_sha and event.after_sha != pr.head_sha)
         ):
             return False
@@ -922,7 +918,9 @@ class GitHubReviewerPlugin:
                 "required_subtasks": required,
                 "open_findings": review_delta["open_findings"] if review_delta else [],
             }
-            prompt = review_followup_prompt(triggers, added, pr=pr, reviewed_head=reviewed_head)
+            prompt = review_followup_prompt(
+                triggers, added, pr=pr, reviewed_head=reviewed_head, can_publish=self.config.can_publish
+            )
         else:
             metadata.pop("review_followup", None)
             if workspace is not None and task.memory.read_domains:

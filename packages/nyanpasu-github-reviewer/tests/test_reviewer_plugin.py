@@ -244,6 +244,39 @@ async def test_followup_reports_title_and_only_new_commits(tmp_path, monkeypatch
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("changes", [{"body": {}}, {"base": {}, "body": {}}])
+async def test_same_head_followup_checks_publication_and_revisits_affected_feedback(tmp_path, monkeypatch, changes):
+    plugin = _plugin(tmp_path)
+    assert plugin.config is not None
+    plugin.config = plugin.config.model_copy(update={"dry_run": False})
+    _stub_github(monkeypatch)
+    module = importlib.import_module("nyanpasu_github_reviewer.plugin")
+    board = {"status": "changes_requested", "source": {"head_sha": "head-b"}}
+    monkeypatch.setattr(module, "read_review_dashboard", lambda *_: {"data": board})
+    delta = {"previous_source": board["source"], "open_findings": []}
+    monkeypatch.setattr(module, "build_review_delta", lambda *_: delta)
+    payload = _pr_payload("edited", "head-b") | {"changes": changes}
+    edit = _admit(plugin, plugin.event_to_task(parse_github_event("pull_request", "body", payload)))
+    context = AgentContext(
+        context_key=edit.context_key,
+        thread_id="review",
+        revision="head-b",
+        session_worktree=tmp_path,
+        workspace_key="repo",
+    )
+
+    prepared = await plugin.prepare_task(edit, (), context)
+    assert "PR 正文已更新" in prepared.prompt and "git diff" not in prepared.prompt
+    assert "更新涉及此前意见或判断依据" in prepared.prompt
+
+    # A completed dashboard alone cannot establish that the final review was submitted.
+    board["status"] = "approved"
+    retry = await plugin.prepare_task(_task(plugin, "synchronize", "head-b"), (), context)
+    assert "当前 SHA 上提交正式 review" in retry.prompt
+    assert "git diff" not in retry.prompt
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     ("event_type", "payload"),
     [
@@ -480,7 +513,8 @@ async def test_label_added_after_admission_skips_before_inventory(tmp_path, monk
         ("main", True),
         ("stack", True),
         ("queued_ci", True),
-        ("open", False),
+        ("opened", False),
+        ("synchronize", False),
         ("explicit", False),
         ("edited_body", False),
         ("unreviewed", False),
@@ -500,7 +534,7 @@ async def test_base_refresh_admission_preserves_other_review_work(tmp_path, monk
     if case == "stack":
         pr.update(base={"ref": "lower", "sha": "base-a"}, stack={"number": 7, "base": {"ref": "main"}})
     monkeypatch.setattr(module, "_fetch_pr_data", lambda *args: pr)
-    data = {"status": "comment", "source": {"head_sha": "reviewed"}}
+    data = {"status": "comment", "source": {"head_sha": "head-b"}}
     if case == "unreviewed":
         data["status"] = "reviewing"
     if case == "incomplete_scope":
@@ -513,10 +547,12 @@ async def test_base_refresh_admission_preserves_other_review_work(tmp_path, monk
         if case == "queued_ci":
             queued = queued.model_copy(update={"metadata": {**queued.metadata, "triggers": [{"kind": "ci_changed"}]}})
         assert plugin.state_store.record_task(_admit(plugin, queued))
-    action = "opened" if case == "open" else "synchronize"
+    action = case if case in {"opened", "synchronize"} else "edited"
     payload = _pr_payload(action, "head-a" if case == "outdated_event" else "head-b")
+    if action == "edited":
+        payload["changes"] = {"base": {}}
     if case == "edited_body":
-        payload["changes"] = {"base": {}, "body": {}}
+        payload["changes"]["body"] = {}
     event = parse_github_event("pull_request", "refresh", payload)
     assert event.action is ReviewAction.REVIEW
     if case == "explicit":
@@ -719,6 +755,7 @@ def test_requested_perspective_rechecks_active_users_and_reopens_same_head(tmp_p
     assert prepared.metadata["reviewer_scope"]["requested"] == ["Ada", "Lin"]
     assert prepared.metadata["pull_request_author"] == "author"
     assert "Ada, Lin" in prepared.prompt and "unchanged head" in prepared.prompt
+    assert "keep them private" not in prepared.prompt
     assert "codenip" not in prepared.prompt
     assert "without speaking for them" in prepared.developer_instructions
     assert "This range was reviewed" not in prepared.prompt

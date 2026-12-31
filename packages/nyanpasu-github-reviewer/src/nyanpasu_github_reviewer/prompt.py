@@ -77,8 +77,6 @@ def _edit_notice(event: ReviewEvent) -> str:
     changes = event.raw.get("changes")
     if event.github_event != "pull_request" or event.raw.get("action") != "edited" or not isinstance(changes, dict):
         return ""
-    if not changes or changes.keys() - {"title", "body"}:
-        return ""
     parts = []
     if "title" in changes:
         old = changes["title"].get("from") if isinstance(changes["title"], dict) else None
@@ -90,7 +88,7 @@ def _edit_notice(event: ReviewEvent) -> str:
             parts.append("PR 标题已更新")
     if "body" in changes:
         parts.append("PR 正文已更新，请查看改动")
-    return "。".join(parts) + "。"
+    return "。".join(parts) + "。" if parts else ""
 
 
 def review_trigger(event: ReviewEvent) -> ReviewTrigger:
@@ -141,6 +139,7 @@ def review_followup_prompt(
     *,
     pr: PullRequestRef | None = None,
     reviewed_head: str | None = None,
+    can_publish: bool = False,
 ) -> str:
     updates = []
     if pr is not None:
@@ -152,7 +151,11 @@ def review_followup_prompt(
         updates.append(f"新增审查人：{', '.join(added_reviewers)}。")
     updates.extend(notice for trigger in triggers if (notice := followup_notice(trigger)))
     if not updates:
-        return f"提交 {pr.head_sha} 已审过，请跟进未完成的请求。" if pr is not None else ""
+        if pr is None:
+            return ""
+        updates.append(f"请跟进提交 {pr.head_sha} 上未完成的请求。")
+    if can_publish:
+        updates.append("若你尚未在当前 SHA 上提交正式 review，或更新涉及此前意见或判断依据，即使结论不变也要提交。")
     return "请跟进以下更新：\n" + "\n".join(updates)
 
 
@@ -178,9 +181,7 @@ def build_review_prompt(
         if previous != pr.head_sha:
             lines.append(f"Review changes since the verified head: git diff {previous}..{pr.head_sha}")
         else:
-            lines.append(
-                "This range was reviewed. Pick up the outstanding requests and revisit the findings they affect."
-            )
+            lines.append("This range was reviewed. Revisit the findings affected by these updates and open requests.")
         if findings := review_delta["open_findings"]:
             lines.append("Recheck open findings: " + json.dumps(findings, ensure_ascii=False, separators=(",", ":")))
     if pr.stack is not None:
@@ -191,10 +192,7 @@ def build_review_prompt(
         elif trigger.kind != "reviewer_perspective" and trigger.kind not in lines:
             lines.append(trigger.kind)
     if any(trigger.kind == "reviewer_perspective" for trigger in triggers):
-        lines.append(
-            "Take another look at the pinned diff for the new reviewers, even on an unchanged head. "
-            "If your conclusions stand, keep them private."
-        )
+        lines.append("Take another look at the pinned diff for the new reviewers, even on an unchanged head.")
     if requested_reviewers:
         lines.append(f"Requested reviewers: {', '.join(requested_reviewers)}.")
     return "\n".join(lines) + "\n"
