@@ -3,9 +3,10 @@
 {% set finding_states = {"unresolved": "🚧 未解决", "partial": "🛠️ 部分解决", "resolved": "✅ 已解决", "superseded": "➖ 已被后续变更取代"} -%}
 {% set priorities = {"P0": ["high", "High"], "P1": ["high", "High"], "P2": ["medium", "Medium"], "P3": ["low", "Low"]} -%}
 {% set decisions = {"remove": "删除", "merge": "合并", "replace": "替换", "retain": "保留"} -%}
+{% set different_heads = data.ci is defined and data.source.head_sha != data.ci.source.head_sha -%}
 ## Nyanpasu 审查看板
 
-**审查状态：** {{ review_states[data.status] }}
+**审查状态：** {{ review_states[data.status] }}{% if different_heads and data.status != "not_reviewed" %}（仅限下方审查版本，CI 检查版本不同）{% endif %}
 
 **{% if data.status == "not_reviewed" %}待审查版本{% else %}审查版本{% endif %}：** {{ data.source.head_sha }}
 
